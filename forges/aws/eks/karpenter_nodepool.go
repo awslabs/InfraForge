@@ -14,6 +14,12 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// DefaultKubernetesVersion 是 eksVersion 未配置时的兜底版本。
+//
+// 它只影响 Karpenter 的 AMI SSM 查找路径，必须是 AWS 仍在发布 EKS 优化 AMI 的版本。
+// 新增 EKS 版本支持时（见 utils.GetKubectlLayer），一并评估这里要不要跟进。
+const DefaultKubernetesVersion = "1.35"
+
 // KarpenterNodePoolProps - 扁平化配置
 type KarpenterNodePoolProps struct {
 	Cluster           awseks.Cluster
@@ -103,10 +109,13 @@ const (
 func createKarpenterNodePool(scope constructs.Construct, id string, props *KarpenterNodePoolProps) []awseks.KubernetesManifest {
 	var kubeManifests []awseks.KubernetesManifest
 	
-	// 使用提供的 Kubernetes 版本，如果未提供则默认为 "1.34"
+	// 使用提供的 Kubernetes 版本。只有 eksVersion 为空时才会落到这个默认值；
+	// 它决定 Karpenter EC2NodeClass 的 AMI SSM 路径
+	// （/aws/service/eks/optimized-ami/<ver>/... 与 bottlerocket/aws-k8s-<ver>/...），
+	// 所以必须是一个 AWS 真实发布过 AMI 的版本，否则 Karpenter 解析不到 AMI、节点起不来。
 	kubeVersion := props.KubernetesVersion
 	if kubeVersion == "" {
-		kubeVersion = "1.34"
+		kubeVersion = DefaultKubernetesVersion
 	}
 	
 	// 解析 NodePoolTypes 参数，决定启用哪些节点池
