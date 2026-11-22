@@ -18,7 +18,8 @@ import (
 //
 // 它只影响 Karpenter 的 AMI SSM 查找路径，必须是 AWS 仍在发布 EKS 优化 AMI 的版本。
 // 新增 EKS 版本支持时（见 utils.GetKubectlLayer），一并评估这里要不要跟进。
-const DefaultKubernetesVersion = "1.35"
+// 与 configs/eks/config_karpenter.* 出货的默认值保持一致。
+const DefaultKubernetesVersion = "1.36"
 
 // KarpenterNodePoolProps - 扁平化配置
 type KarpenterNodePoolProps struct {

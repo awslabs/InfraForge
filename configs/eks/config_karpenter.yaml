@@ -48,7 +48,7 @@ forges:
       minSize: 2
       maxSize: 5
       diskSize: 30
-      eksVersion: "1.35"
+      eksVersion: "1.36"
       adminUsers: ""
       controlPlaneAzIndices: 1,2
       commentNvidiaPluginVersion: === https://catalog.ngc.nvidia.com/orgs/nvidia/containers/k8s-device-plugin/tags ===
