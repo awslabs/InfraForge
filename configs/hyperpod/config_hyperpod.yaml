@@ -150,7 +150,7 @@ forges:
       karpenterNeuronLabels: accelerator=neuron,workload-type=inference
     instances:
       - id: eks
-        eksVersion: "1.34"
+        eksVersion: "1.35"
         dependsOn: LUSTRE:fsx
         deployCsiDriver: true
         createStorageClass: true
@@ -171,7 +171,6 @@ forges:
       instanceCount: 0
       azIndex: 1
       threadsPerCore: 1
-      eksVersion: "1.34"
       ebsVolumeSizeGb: 500
       createLustre: true
       lustreStorageCapacity: 1200
