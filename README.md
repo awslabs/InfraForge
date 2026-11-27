@@ -117,6 +117,33 @@ Example configuration structure:
 }
 ```
 
+### Binding the stack to an account and region
+
+Reusing an existing resource requires a synth-time context lookup — currently the
+`vpcId` field of the `vpc` forge, which reuses an existing VPC. CDK can only perform
+such a lookup when the stack is bound to a concrete account and region.
+
+Under `cdk deploy` / `cdk synth` this is automatic: the CDK CLI supplies
+`CDK_DEFAULT_ACCOUNT` and `CDK_DEFAULT_REGION`, and InfraForge binds the stack as soon
+as a lookup is needed. Set the values explicitly when you want them pinned in the
+configuration, or when running the `infraforge` binary without the CDK CLI:
+
+```json
+{
+    "global": {
+        "stackName": "aws-infra-forge",
+        "accountId": "123456789012",
+        "region": "us-east-1"
+    }
+}
+```
+
+Both fields are optional. Leaving them out keeps the stack environment-agnostic, which
+is why existing configurations synthesize byte-for-byte identical templates — binding
+makes CDK resolve the `AWS::AccountId` and `AWS::Region` pseudo-parameters into literals,
+and while the deployed values are unchanged, `cdk diff` would otherwise report the
+substitution across every affected resource.
+
 ## Supported Forge Types
 
 InfraForge currently supports the following forge types:

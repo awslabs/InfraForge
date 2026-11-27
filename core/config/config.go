@@ -17,6 +17,13 @@ type GlobalConfig struct {
 	StackName	string `json:"stackName"`
 	Description	string `json:"description"`
 	DualStack	bool   `json:"dualStack"`
+	// AccountId / Region 把堆栈绑定到确切的账号与区域。复用已有资源
+	// （如 vpc 的 vpcId）要走 CDK 的 *_FromLookup，那是合成期的 context
+	// 查询，没有确切的 account/region 会直接失败。留空则按
+	// CDK_DEFAULT_ACCOUNT / CDK_DEFAULT_REGION 推导，见
+	// cmd/infraforge/main.go 的 stackEnvironment。
+	AccountId	string `json:"accountId,omitempty"`
+	Region		string `json:"region,omitempty"`
 }
 
 type ForgeConfig struct {

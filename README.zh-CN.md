@@ -117,6 +117,30 @@ InfraForge 使用 JSON 配置文件来定义基础设施。主要配置文件是
 }
 ```
 
+### 把堆栈绑定到账号与区域
+
+复用已有资源需要在合成期做一次 context 查询 —— 目前是 `vpc` forge 的 `vpcId` 字段
+（复用已有 VPC）。只有当堆栈绑定到确切的账号与区域时，CDK 才能完成这类查询。
+
+走 `cdk deploy` / `cdk synth` 时这是自动的：CDK CLI 会提供 `CDK_DEFAULT_ACCOUNT` 与
+`CDK_DEFAULT_REGION`，InfraForge 在需要查询时自动绑定。若希望把取值固定在配置里，
+或者不经 CDK CLI 直接运行 `infraforge` 二进制，就显式写上：
+
+```json
+{
+    "global": {
+        "stackName": "aws-infra-forge",
+        "accountId": "123456789012",
+        "region": "us-east-1"
+    }
+}
+```
+
+两个字段都是可选的。不写则堆栈保持 environment-agnostic —— 这也是现有配置合成出的
+模板逐字节不变的原因：一旦绑定，CDK 会把 `AWS::AccountId` 与 `AWS::Region` 伪参数
+解析成字面量，部署后的取值并没有变化，但 `cdk diff` 会把这个替换在每个涉及的资源上
+都报一遍。
+
 ## 支持的 Forge 类型
 
 InfraForge 目前支持以下 forge 类型：
