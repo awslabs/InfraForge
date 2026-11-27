@@ -141,6 +141,29 @@ InfraForge 使用 JSON 配置文件来定义基础设施。主要配置文件是
 解析成字面量，部署后的取值并没有变化，但 `cdk diff` 会把这个替换在每个涉及的资源上
 都报一遍。
 
+### 复用已有的 FSx for Lustre 文件系统
+
+在 `lustre` 实例上写 `fileSystemId`，即挂载已有文件系统而不是新建：
+
+```json
+"lustre": {
+    "defaults": { "type": "LUSTRE", "security": "isolated", "subnet": "isolated" },
+    "instances": [
+        { "id": "fsx", "fileSystemId": "fs-0123456789abcdef0" }
+    ]
+}
+```
+
+只需要这个 ID。DNS 名、Lustre 挂载名与存储容量都在合成期通过
+`fsx:DescribeFileSystems` 查出 —— 挂载名由 FSx 生成（形如 `sf3mfbmv`），无法从文件
+系统 ID 推导，而挂载又必须用它，所以向 AWS 查实而不是让人手抄。`dnsName`、
+`mountName`、`storageCapacityGiB` 仍可显式填写，填了就完全跳过查询；用于本账号查不到
+的文件系统，例如从其他账号共享过来的。
+
+写了 `fileSystemId` 时，新建参数（`deploymentType`、`storageType`、
+`storageCapacityGiB`、`perUnitStorageThroughput`、`removalPolicy` 等）都不适用，会被
+忽略。若查询失败且没有显式提供这些值，合成会报错终止，而不是产出一个永远挂不上的卷。
+
 ## 支持的 Forge 类型
 
 InfraForge 目前支持以下 forge 类型：

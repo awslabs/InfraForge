@@ -4,6 +4,8 @@
 package lustre 
 
 import (
+	"fmt"
+	"log"
 	"strings"
 
 	"github.com/awslabs/InfraForge/core/config"
@@ -26,10 +28,22 @@ type LustreInstanceConfig struct {
 	PerUnitStorageThroughput float64  `json:"perUnitStorageThroughput,omitempty"`
 	RemovalPolicy            string   `json:"removalPolicy,omitempty"`
 	StorageCapacityGiB       int      `json:"storageCapacityGiB,omitempty"`
+	// FileSystemId 非空表示复用一个已存在的文件系统，而不是新建。此时上面所有
+	// 创建参数（部署类型、存储类型、容量、吞吐、removalPolicy 等）都不适用，会被忽略。
+	FileSystemId string `json:"fileSystemId,omitempty"`
+	// DnsName / MountName 默认由 fsx:DescribeFileSystems 自动查出，无需填写。
+	// 留作显式覆盖，用于查不到的情形（例如跨账号共享的文件系统）。
+	DnsName   string `json:"dnsName,omitempty"`
+	MountName string `json:"mountName,omitempty"`
 }
 
 type LustreForge struct {
         lustre     awsfsx.LustreFileSystem
+        // existing 存放复用的已有文件系统。CDK 的
+        // LustreFileSystem_FromLustreFileSystemAttributes 返回的是 IFileSystem
+        // 接口而不是 LustreFileSystem，所以不能塞进上面那个字段；分开存也让
+        // GetLustreFileSystem() 的签名保持不变（新建路径的行为一字不改）。
+        existing   awsfsx.IFileSystem
         properties map[string]interface{}
 }
 
@@ -40,6 +54,11 @@ func (l *LustreForge) Create(ctx *interfaces.ForgeContext) interface{} {
 		return nil
 	}
 	fileSystemName := "FsxLustreFileSystem-"+lustreInstance.GetID()
+
+	// 复用已有文件系统：与新建互斥，提前返回，不触碰下面任何创建参数。
+	if lustreInstance.FileSystemId != "" {
+		return l.createFromExisting(ctx, lustreInstance, fileSystemName)
+	}
 
 	var perUnitStorageThroughput *float64
 
@@ -87,6 +106,79 @@ func (l *LustreForge) Create(ctx *interfaces.ForgeContext) interface{} {
         return l
 }
 
+// createFromExisting 复用一个已存在的 FSx for Lustre 文件系统，而不是新建。
+//
+// 与新建路径的区别在于 dnsName / mountName 从哪来。CDK 的
+// LustreFileSystem_FromLustreFileSystemAttributes 只接受 dnsName、fileSystemId
+// 和 securityGroup，返回的 IFileSystem 接口仅有 FileSystemId()；而挂载必须用
+// MountName（FSx 创建时随机生成，如 "sf3mfbmv"，无法从文件系统 ID 推导），
+// forges/aws/eks/storage_drivers.go 建 PersistentVolume 要读它。
+//
+// 因此这里向 AWS 查实（合成期调 SDK 是本项目既有做法：AMI 解析、可用区、
+// Secrets Manager 口令复用都是如此），而不是要求使用者手抄 —— 抄错 mountName
+// 会得到一个能创建、但永远挂不上的卷。容量同样查实，用于 PV/PVC 的声明值。
+//
+// 查询失败就终止合成。刻意不回落到默认值：猜出来的挂载名会让问题推迟到部署后
+// 才暴露，比在这里报错难查得多。
+func (l *LustreForge) createFromExisting(ctx *interfaces.ForgeContext, lustreInstance *LustreInstanceConfig, fileSystemName string) interface{} {
+	dnsName := lustreInstance.DnsName
+	mountName := lustreInstance.MountName
+	storageCapacityGiB := lustreInstance.StorageCapacityGiB
+
+	// 配置里显式给齐了就不查（例如跨账号共享、本账号查不到的文件系统）。
+	if dnsName == "" || mountName == "" || storageCapacityGiB == 0 {
+		info, err := aws.DescribeLustreFileSystem(lustreInstance.FileSystemId)
+		if err != nil {
+			log.Fatalf("Lustre forge %q: cannot reuse file system %s: %v\n"+
+				"Either grant fsx:DescribeFileSystems, or set dnsName, mountName and "+
+				"storageCapacityGiB explicitly in the configuration.",
+				lustreInstance.GetID(), lustreInstance.FileSystemId, err)
+		}
+
+		if info.Lifecycle != "AVAILABLE" {
+			fmt.Printf("Warning: Lustre file system %s is in state %s, not AVAILABLE\n",
+				info.FileSystemId, info.Lifecycle)
+		}
+
+		if dnsName == "" {
+			dnsName = info.DnsName
+		}
+		if mountName == "" {
+			mountName = info.MountName
+		}
+		if storageCapacityGiB == 0 {
+			storageCapacityGiB = info.StorageCapacityGiB
+		}
+	}
+
+	if mountName == "" {
+		log.Fatalf("Lustre forge %q: file system %s has no mount name; "+
+			"set mountName in the configuration",
+			lustreInstance.GetID(), lustreInstance.FileSystemId)
+	}
+
+	fileSystem := awsfsx.LustreFileSystem_FromLustreFileSystemAttributes(ctx.Stack,
+		jsii.String(fileSystemName), &awsfsx.FileSystemAttributes{
+			DnsName:       jsii.String(dnsName),
+			FileSystemId:  jsii.String(lustreInstance.FileSystemId),
+			SecurityGroup: ctx.SecurityGroups.Default,
+		})
+
+	l.existing = fileSystem
+
+	if l.properties == nil {
+		l.properties = make(map[string]interface{})
+	}
+	l.properties["fileSystemId"] = jsii.String(lustreInstance.FileSystemId)
+	l.properties["dnsName"] = jsii.String(dnsName)
+	l.properties["mountName"] = jsii.String(mountName)
+	l.properties["mountPoint"] = "/" + lustreInstance.GetID()
+	l.properties["storageCapacityGiB"] = storageCapacityGiB
+	l.properties["isExisting"] = true
+
+	return l
+}
+
 func (l *LustreForge) CreateOutputs(ctx *interfaces.ForgeContext) {
 	lustreInstance, ok := (*ctx.Instance).(*LustreInstanceConfig)
 	if !ok {
@@ -95,9 +187,18 @@ func (l *LustreForge) CreateOutputs(ctx *interfaces.ForgeContext) {
 	}
 
 	awscdk.NewCfnOutput(ctx.Stack, jsii.String("LustreFileSystem"+lustreInstance.GetID()), &awscdk.CfnOutputProps{
-		Value:       l.lustre.FileSystemId(),
+		Value:       l.fileSystemId(),
 		Description: jsii.String("Lustre File System ID"),
 	})
+}
+
+// fileSystemId 返回文件系统 ID，不区分新建与复用 —— 复用路径下 l.lustre 是 nil，
+// 直接取它会在合成期 panic。
+func (l *LustreForge) fileSystemId() *string {
+	if l.existing != nil {
+		return l.existing.FileSystemId()
+	}
+	return l.lustre.FileSystemId()
 }
 
 // 获取 Lustre 文件系统
@@ -177,6 +278,17 @@ func (l *LustreForge) MergeConfigs(defaults config.InstanceConfig, instance conf
 		merged.StorageType = lustreInstance.StorageType
 	} else {
 		merged.StorageType = "SSD"  // 默认使用SSD
+	}
+	// 复用已有文件系统的三个字段。MergeConfigs 是逐字段显式搬运的，漏掉一个
+	// 就等于该字段永远读不到实例里的值 —— 配置写了也不生效，且不会有任何报错。
+	if lustreInstance.FileSystemId != "" {
+		merged.FileSystemId = lustreInstance.FileSystemId
+	}
+	if lustreInstance.DnsName != "" {
+		merged.DnsName = lustreInstance.DnsName
+	}
+	if lustreInstance.MountName != "" {
+		merged.MountName = lustreInstance.MountName
 	}
 	if lustreInstance.PerUnitStorageThroughput > 0 { 
 		merged.PerUnitStorageThroughput = lustreInstance.PerUnitStorageThroughput
