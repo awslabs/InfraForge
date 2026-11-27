@@ -63,10 +63,20 @@ func (l *LustreForge) Create(ctx *interfaces.ForgeContext) interface{} {
 	var perUnitStorageThroughput *float64
 
 	deploymentType := parseDeploymentType(lustreInstance.DeploymentType)
+	storageType := parseStorageType(lustreInstance.StorageType)
 	if deploymentType ==  awsfsx.LustreDeploymentType_PERSISTENT_1 || deploymentType == awsfsx.LustreDeploymentType_PERSISTENT_2 {
-		perUnitStorageThroughput = &lustreInstance.PerUnitStorageThroughput
+		throughput := lustreInstance.PerUnitStorageThroughput
+		if throughput == 0 {
+			throughput = defaultPerUnitStorageThroughput(deploymentType, storageType)
+		}
+		perUnitStorageThroughput = &throughput
 	} else {
 		perUnitStorageThroughput = nil
+	}
+
+	storageCapacityGiB := lustreInstance.StorageCapacityGiB
+	if storageCapacityGiB == 0 {
+		storageCapacityGiB = defaultStorageCapacityGiB
 	}
 
         lustreConfiguration := &awsfsx.LustreConfiguration{
@@ -82,8 +92,8 @@ func (l *LustreForge) Create(ctx *interfaces.ForgeContext) interface{} {
 
 	fileSystem := awsfsx.NewLustreFileSystem(ctx.Stack, jsii.String(fileSystemName), &awsfsx.LustreFileSystemProps{
 		LustreConfiguration:   lustreConfiguration,
-		StorageCapacityGiB:    jsii.Number(lustreInstance.StorageCapacityGiB),
-		StorageType:           parseStorageType(lustreInstance.StorageType),
+		StorageCapacityGiB:    jsii.Number(storageCapacityGiB),
+		StorageType:           storageType,
 		Vpc:                   ctx.VPC,
 		VpcSubnet:             selectedSubnet,
 		SecurityGroup:         ctx.SecurityGroups.Default,
@@ -101,7 +111,7 @@ func (l *LustreForge) Create(ctx *interfaces.ForgeContext) interface{} {
 	l.properties["dnsName"] = fileSystem.DnsName()
 	l.properties["mountName"] = fileSystem.MountName()
 	l.properties["mountPoint"] = "/" + lustreInstance.GetID()  // 挂载点
-	l.properties["storageCapacityGiB"] = lustreInstance.StorageCapacityGiB
+	l.properties["storageCapacityGiB"] = storageCapacityGiB
 
         return l
 }
@@ -259,8 +269,6 @@ func (l *LustreForge) MergeConfigs(defaults config.InstanceConfig, instance conf
 
 	if lustreInstance.StorageCapacityGiB > 0 {
 		merged.StorageCapacityGiB = lustreInstance.StorageCapacityGiB
-	} else { 
-		merged.StorageCapacityGiB = 1200
 	}
 	if lustreInstance.DataCompressionType != "" {
 		merged.DataCompressionType = lustreInstance.DataCompressionType
@@ -276,8 +284,6 @@ func (l *LustreForge) MergeConfigs(defaults config.InstanceConfig, instance conf
 	}
 	if lustreInstance.StorageType != "" {
 		merged.StorageType = lustreInstance.StorageType
-	} else {
-		merged.StorageType = "SSD"  // 默认使用SSD
 	}
 	// 复用已有文件系统的三个字段。MergeConfigs 是逐字段显式搬运的，漏掉一个
 	// 就等于该字段永远读不到实例里的值 —— 配置写了也不生效，且不会有任何报错。
@@ -292,17 +298,6 @@ func (l *LustreForge) MergeConfigs(defaults config.InstanceConfig, instance conf
 	}
 	if lustreInstance.PerUnitStorageThroughput > 0 { 
 		merged.PerUnitStorageThroughput = lustreInstance.PerUnitStorageThroughput
-	} else {
-		// 根据部署类型设置默认的有效吞吐量值
-		switch merged.DeploymentType {
-		case "PERSISTENT_1", "persistent1":
-			merged.PerUnitStorageThroughput = 50  // 50 MB/s/TiB for PERSISTENT_1 SSD
-		case "PERSISTENT_2", "persistent2":
-			merged.PerUnitStorageThroughput = 125 // 125 MB/s/TiB for PERSISTENT_2 SSD
-		default:
-			// SCRATCH类型不需要PerUnitStorageThroughput
-			merged.PerUnitStorageThroughput = 0
-		}
 	}
 
 	return merged
@@ -328,6 +323,38 @@ func parseDeploymentType(input string) awsfsx.LustreDeploymentType {
 		return awsfsx.LustreDeploymentType_PERSISTENT_2
 	default:
 		return awsfsx.LustreDeploymentType_SCRATCH_2
+	}
+}
+
+// defaultStorageCapacityGiB 是未指定容量时的回落值，也是 SCRATCH_2 与
+// PERSISTENT 系列 SSD 的最小有效容量。
+const defaultStorageCapacityGiB = 1200
+
+// defaultPerUnitStorageThroughput 返回 PERSISTENT 部署类型在未指定吞吐时的默认值。
+//
+// 只接受**解析后**的类型，不再按配置里的原始字符串比对。原先的实现在 MergeConfigs
+// 里 switch 字符串字面量（只认 "PERSISTENT_2" 和 "persistent2"），而
+// parseDeploymentType 会先删掉 `_`、`-` 再比，于是 "persistent-2" 这类等价写法被
+// 两处理解成不同的东西：类型解析成 PERSISTENT_2，吞吐却落到 0，CDK 随后报
+// "perUnitStorageThroughput must be 125, 250, 500 or 1000"。
+//
+// 取值依据 FSx 对各组合的合法值：
+//   - PERSISTENT_1 SSD: 50 / 100 / 200
+//   - PERSISTENT_1 HDD: 12 / 40
+//   - PERSISTENT_2 SSD: 125 / 250 / 500 / 1000（HDD 不支持）
+// 这里取每组的最小值，与 FSx 控制台的默认一致。
+func defaultPerUnitStorageThroughput(deploymentType awsfsx.LustreDeploymentType, storageType awsfsx.StorageType) float64 {
+	switch deploymentType {
+	case awsfsx.LustreDeploymentType_PERSISTENT_1:
+		if storageType == awsfsx.StorageType_HDD {
+			return 12
+		}
+		return 50
+	case awsfsx.LustreDeploymentType_PERSISTENT_2:
+		return 125
+	default:
+		// SCRATCH 系列不接受这个参数，调用方不会走到这里。
+		return 0
 	}
 }
 
