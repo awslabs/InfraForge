@@ -172,19 +172,23 @@ InfraForge 使用 JSON 配置文件来定义基础设施。主要配置文件是
 `computeAzIndex` 即可。
 
 ```json
-"defaults": { "azIndex": 1, "computeAzIndex": "1", "gpuComputeAzIndex": "1" }
+"computeNodeType": "c6i.16xlarge,m6i.16xlarge;c6i.xlarge,m6i.xlarge",
+"computeAzIndex":  "1;1,2"
 ```
 
-取值从 1 开始，逗号分隔，每个队列组一个值（队列组就是 `computeNodeType` /
-`gpuInstanceType` 里用 `;` 分开的各段），超出的组沿用最后一个值。对每一组：
+写法与 `computeNodeType` 一致：用 `;` 分组，组内用 `,` 列出 AZ 编号（从 1 开始）。上例
+第 1 组在 AZ1，第 2 组在 AZ1 和 AZ2。组数比值多时沿用最后一组，所以 `"1"` 表示所有组都在
+AZ1。对每一组：
 
-- `computeAzIndex` 为非零值 → 用这个 AZ；为 `0` → 跨所有 AZ。
+- 列出的 AZ → 用这些 AZ，并保留先后顺序（`prioritized` 类分配策略按这个顺序给子网排
+  优先级）；`0` → 跨所有 AZ。
 - 不写 → 跟随 `azIndex`，计算节点与头节点同一个 AZ。
 - 该组的 spot 队列与按需队列使用同一组子网。
-- 该组开了放置组时，队列一定是单 AZ：`0` 按跟随 `azIndex` 处理；未写
-  `computeAzIndex` 时仍会读取旧的 `pgAzIndex` / `gpuPgAzIndex`。两者都写了非零值且不相等
-  时报错。
-- 不是非负整数的值会报错，而不是静默回落。
+- 该组开了放置组时，队列一定是单 AZ：列多个 AZ 报错，单独的 `0` 按跟随 `azIndex` 处理；
+  未写 `computeAzIndex` 时仍会读取旧的 `pgAzIndex` / `gpuPgAzIndex`（逗号逐组取值）。两者
+  都写了非零值且不相等时报错。
+- 该组开了 EFA 时，列多个 AZ 或写 `0` 报错 —— ParallelCluster 不支持 EFA 跨可用区。
+- 不是非负数字、`0` 与 AZ 编号混写、或两个 AZ 落到同一个子网，都会报错，而不是静默回落。
 
 升级提示：加入这个字段之前，没开放置组的队列会跨所有 AZ；现在改为跟随 `azIndex`。对已有
 集群而言这相当于从这些队列里移除子网，ParallelCluster 只在计算集群停止时才接受

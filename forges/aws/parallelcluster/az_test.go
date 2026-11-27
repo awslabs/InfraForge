@@ -11,72 +11,86 @@ package parallelcluster
 //	go test -overlay /tmp/ov.json ./forges/aws/parallelcluster/
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/awslabs/InfraForge/core/config"
 )
 
-func TestResolveQueueAzIndex(t *testing.T) {
+func TestResolveQueueAzs(t *testing.T) {
 	cases := []struct {
 		name      string
 		group     int
 		computeAz string
 		pgAz      string
-		pg        bool
+		pg, efa   bool
 		azIndex   int
-		wantAz    int
+		wantAzs   []int
 		wantAll   bool
 	}{
 		// 不写 computeAzIndex：跟随 azIndex（与头节点同一个 AZ）。
-		{"default follows azIndex", 0, "", "", false, 1, 1, false},
+		{"default follows azIndex", 0, "", "", false, false, 1, []int{1}, false},
 		// 都没有 AZ：保持改动前的跨所有 AZ。
-		{"nothing set keeps all AZs", 0, "", "", false, 0, 0, true},
-		// 显式 0：跨所有 AZ（老集群想保持原样就这么写）。
-		{"explicit 0 means all AZs", 0, "0", "", false, 1, 0, true},
-		{"explicit value wins", 1, "1,3", "", false, 1, 3, false},
-		// 越界沿用最后一个值，与其他按组字段一致。
-		{"broadcast last value", 4, "2", "", false, 1, 2, false},
-		// 放置组：兼容 pgAzIndex，行为与改动前一致。
-		{"pg uses pgAzIndex", 0, "", "2", true, 1, 2, false},
-		{"pg with pgAzIndex 0 falls back to azIndex", 1, "", "1,0", true, 3, 3, false},
-		{"pg computeAzIndex wins over unset pgAzIndex", 0, "2", "", true, 1, 2, false},
-		{"pg equal values are fine", 0, "2", "2", true, 1, 2, false},
-		// 放置组不能跨 AZ：0 按跟随 azIndex 处理。
-		{"pg explicit 0 is single AZ", 0, "0", "", true, 1, 1, false},
+		{"nothing set keeps all AZs", 0, "", "", false, false, 0, nil, true},
+		// 0：该组跨所有 AZ（老集群想保持原样就这么写）。
+		{"explicit 0 means all AZs", 0, "0", "", false, false, 1, nil, true},
+		// 两级写法：分号分组，组内逗号列 AZ —— 与 computeNodeType 一致。
+		{"group 1 single AZ", 0, "1;1,2", "", false, false, 1, []int{1}, false},
+		{"group 2 two AZs", 1, "1;1,2", "", false, false, 1, []int{1, 2}, false},
+		{"group 2 all AZs", 1, "1;0", "", false, false, 1, nil, true},
+		// 顺序保留（prioritized 分配策略按 SubnetIds 顺序排优先级）。
+		{"order preserved", 0, "3,1,2", "", false, false, 1, []int{3, 1, 2}, false},
+		{"duplicates dropped", 0, "2,2,1", "", false, false, 1, []int{2, 1}, false},
+		// 越界沿用最后一组，与 computeNodeType 之外的按组字段一致。
+		{"broadcast last group", 4, "1;2,3", "", false, false, 1, []int{2, 3}, false},
+		// 放置组：兼容 pgAzIndex（逗号逐组），行为与改动前一致。
+		{"pg uses pgAzIndex", 0, "", "2", true, false, 1, []int{2}, false},
+		{"pg with pgAzIndex 0 falls back to azIndex", 1, "", "1,0", true, false, 3, []int{3}, false},
+		{"pg computeAzIndex wins over unset pgAzIndex", 0, "2", "", true, false, 1, []int{2}, false},
+		{"pg equal values are fine", 0, "2", "2", true, false, 1, []int{2}, false},
+		// 放置组不能跨 AZ：单独的 0 按跟随 azIndex 处理（兼容改动前）。
+		{"pg explicit 0 is single AZ", 0, "0", "", true, false, 1, []int{1}, false},
 		// pgAzIndex 只在开了放置组时才读，与改动前一致。
-		{"pgAzIndex ignored without pg", 0, "", "3", false, 1, 1, false},
+		{"pgAzIndex ignored without pg", 0, "", "3", false, false, 1, []int{1}, false},
+		// EFA 单 AZ 没问题；不写时跟随 azIndex 也是单 AZ。
+		{"efa single AZ", 0, "2", "", false, true, 1, []int{2}, false},
+		{"efa default single AZ", 0, "", "", false, true, 1, []int{1}, false},
 	}
 	for _, c := range cases {
-		az, all, err := resolveQueueAzIndex("computeAzIndex", c.group, c.computeAz, c.pgAz, c.pg, c.azIndex)
+		azs, all, err := resolveQueueAzs("computeAzIndex", c.group, c.computeAz, c.pgAz, c.pg, c.efa, c.azIndex)
 		if err != nil {
 			t.Errorf("%s: unexpected error %v", c.name, err)
 			continue
 		}
-		if az != c.wantAz || all != c.wantAll {
-			t.Errorf("%s: got (az=%d, all=%v), want (az=%d, all=%v)", c.name, az, all, c.wantAz, c.wantAll)
+		if all != c.wantAll || fmt.Sprint(azs) != fmt.Sprint(c.wantAzs) {
+			t.Errorf("%s: got (azs=%v, all=%v), want (azs=%v, all=%v)", c.name, azs, all, c.wantAzs, c.wantAll)
 		}
 	}
 }
 
-// TestResolveQueueAzIndexRejects 锁住两条「报错而不是悄悄选一个」的规则。
-func TestResolveQueueAzIndexRejects(t *testing.T) {
+// TestResolveQueueAzsRejects 锁住「报错而不是悄悄选一个」的各条规则。
+func TestResolveQueueAzsRejects(t *testing.T) {
 	cases := []struct {
 		name      string
 		group     int
 		computeAz string
 		pgAz      string
-		pg        bool
+		pg, efa   bool
 		wantInErr string
 	}{
-		{"conflict with pgAzIndex", 0, "2", "1", true, "pgAzIndex"},
-		{"not a number", 1, "1,a", "", false, `"a"`},
-		{"negative", 0, "-1", "", false, `"-1"`},
+		{"conflict with pgAzIndex", 0, "2", "1", true, false, "pgAzIndex"},
+		{"not a number", 1, "1;1,a", "", false, false, `"1,a"`},
+		{"negative", 0, "-1", "", false, false, `"-1"`},
+		{"0 mixed with AZs", 0, "0,1", "", false, false, "cannot be combined"},
+		{"placement group with several AZs", 0, "1,2", "", true, false, "placement group"},
+		{"EFA with several AZs", 0, "1,2", "", false, true, "EFA"},
+		{"EFA with all AZs", 0, "0", "", false, true, "EFA"},
 	}
 	for _, c := range cases {
-		_, _, err := resolveQueueAzIndex("computeAzIndex", c.group, c.computeAz, c.pgAz, c.pg, 1)
+		_, _, err := resolveQueueAzs("computeAzIndex", c.group, c.computeAz, c.pgAz, c.pg, c.efa, 1)
 		if err == nil {
-			t.Errorf("%s: expected an error, got nil — a wrong AZ would be picked silently", c.name)
+			t.Errorf("%s: expected an error, got nil — the queue would be placed silently", c.name)
 			continue
 		}
 		if !strings.Contains(err.Error(), c.wantInErr) {
@@ -94,12 +108,12 @@ func TestMergeConfigsCarriesComputeAzIndex(t *testing.T) {
 	}
 	instance := &ParallelClusterInstanceConfig{
 		BaseInstanceConfig: config.BaseInstanceConfig{ID: "pc"},
-		ComputeAzIndex:     "1,3",
+		ComputeAzIndex:     "1;1,2",
 		GpuComputeAzIndex:  "2",
 	}
 	merged := f.MergeConfigs(defaults, instance).(*ParallelClusterInstanceConfig)
-	if merged.ComputeAzIndex != "1,3" {
-		t.Errorf("merged.ComputeAzIndex = %q, want \"1,3\" — not carried over in MergeConfigs", merged.ComputeAzIndex)
+	if merged.ComputeAzIndex != "1;1,2" {
+		t.Errorf("merged.ComputeAzIndex = %q, want \"1;1,2\" — not carried over in MergeConfigs", merged.ComputeAzIndex)
 	}
 	if merged.GpuComputeAzIndex != "2" {
 		t.Errorf("merged.GpuComputeAzIndex = %q, want \"2\" — not carried over in MergeConfigs", merged.GpuComputeAzIndex)

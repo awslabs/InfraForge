@@ -77,11 +77,12 @@ type ParallelClusterInstanceConfig struct {
 	PlacementGroupId      string `json:"placementGroupId,omitempty"`
 	PgAzIndex            string `json:"pgAzIndex,omitempty"` // 逗号分隔，按分组位置对应；兼容字段，建议改用 computeAzIndex
 
-	// 计算队列所在的可用区（逗号分隔，按分组位置对应，越界沿用最后一个值）。
-	// 不填时跟随 azIndex，与头节点同一个 AZ；显式写 0 表示跨所有 AZ。
+	// 计算队列所在的可用区。写法与 computeNodeType 一致：分号分组，组内逗号列出 AZ，
+	// 例如 "1;1,2"；组数比值多时沿用最后一组。不填时跟随 azIndex，与头节点同一个 AZ；
+	// 某组写 0 表示该组跨所有 AZ。
 	// 与 azIndex 分开，是因为头节点子网建好后 pcluster 不允许再改，而计算队列
 	// 的子网可以在更新时调整 —— 想换计算节点 AZ 时只改这个字段。
-	// 规则见 resolveQueueAzIndex。
+	// 规则见 resolveQueueAzs。
 	ComputeAzIndex    string `json:"computeAzIndex,omitempty"`
 	GpuComputeAzIndex string `json:"gpuComputeAzIndex,omitempty"`
 
@@ -1031,76 +1032,125 @@ func getComputeCustomAmi(pcInstance *ParallelClusterInstanceConfig) string {
 }
 
 // getSlurmQueues 函数用于根据配置生成Slurm队列配置
-// resolveQueueAzIndex 决定第 group 组计算队列放在哪个可用区。
+// resolveQueueAzs 决定第 group 组计算队列放在哪些可用区。
 //
-// 返回 (azIndex, allSubnets, err)：allSubnets 为 true 表示跨所有 AZ（用全部计算子网），
-// 否则用 azIndex 指定的那个 AZ 的子网（azIndex 为 0 时沿用 SelectSubnetIdByAzIndex
-// 的默认选择，与改动前放置组路径的行为一致）。
+// 写法与 computeNodeType 一致：分号分组，组内逗号列出 AZ（从 1 开始）。例如
+// "1;1,2" 表示第 1 组在 AZ1、第 2 组在 AZ1 与 AZ2；"1;0" 表示第 2 组跨所有 AZ；
+// 组数比值多时沿用最后一组。组内的先后顺序会保留 —— pcluster 的 prioritized 类
+// 分配策略按 SubnetIds 的顺序给子网排优先级。
 //
-// 优先级，前者优先：
-//  1. computeAzIndex[group] —— 新字段，计算队列专用。
-//  2. pgAzIndex[group]      —— 兼容字段，只在本组开了放置组时读取（改动前就是如此）。
-//  3. azIndex               —— 与头节点同一个 AZ。
+// 返回 (azs, allSubnets, err)：allSubnets 为 true 表示跨所有 AZ（用全部计算子网），
+// 否则用 azs 里各 AZ 的子网。azs 只有一个元素且为 0 时，沿用 SelectSubnetIdByAzIndex
+// 的默认选择（与改动前放置组路径在 azIndex 为 0 时的行为一致）。
+//
+// 每组的决定次序，前者优先：
+//  1. computeAzIndex 的这一组 —— 计算队列专用。
+//  2. pgAzIndex 的这一组      —— 兼容字段，逗号逐组取值，只在本组开了放置组时读取。
+//  3. azIndex                 —— 与头节点同一个 AZ。
 //  4. 以上都没有 AZ（azIndex 也为 0）且未开放置组 —— 跨所有 AZ，即改动前的行为。
 //
-// computeAzIndex 显式写 0 表示跨所有 AZ；但放置组不能跨 AZ，所以开了放置组时
-// 0 按「跟随 azIndex」处理，与改动前 pgAzIndex 为 0 时的回落一致。
-//
-// 两种情形直接报错，而不是悄悄选一个：开了放置组、computeAzIndex 与 pgAzIndex
-// 都给了非零值且不相等；computeAzIndex 某组的值不是非负整数。list.GetInt 解析失败
-// 会静默返回默认值，用在这里就会把写错的 AZ 悄悄换成别的 AZ。
-func resolveQueueAzIndex(field string, group int, computeAz, pgAz string, pgEnabled bool, azIndex int) (int, bool, error) {
-	raw := list.SplitGet(computeAz, ",", group)
+// 下列情形直接报错，而不是悄悄选一个（list.GetInt 解析失败会静默回落到默认值，
+// 用在这里就会把队列放到没人要的 AZ）：
+//   - 某个值不是非负整数，或 0 与其他 AZ 写在同一组；
+//   - 开了放置组却列了多个 AZ，或写 0 要跨 AZ（放置组不能跨 AZ）——
+//     但为兼容改动前的语义，放置组下单独的 0 按「跟随 azIndex」处理；
+//   - 开了 EFA 却列了多个 AZ 或写 0（pcluster：EFA 不支持跨可用区）；
+//   - 开了放置组，computeAzIndex 与 pgAzIndex 都给了非零值且不相等。
+func resolveQueueAzs(field string, group int, computeAz, pgAz string, pgEnabled, efaEnabled bool, azIndex int) ([]int, bool, error) {
+	raw := list.SplitGet(computeAz, ";", group)
 	computeSet := raw != ""
-	compute := 0
+
+	var azs []int
+	explicitAll := false
 	if computeSet {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 0 {
-			return 0, false, fmt.Errorf("%s: group %d has value %q, want a non-negative integer (0 = all AZs)",
-				field, group+1, raw)
+		seen := map[int]bool{}
+		for _, part := range strings.Split(raw, ",") {
+			part = strings.TrimSpace(part)
+			n, err := strconv.Atoi(part)
+			if err != nil || n < 0 {
+				return nil, false, fmt.Errorf("%s: group %d has value %q, want non-negative AZ numbers "+
+					"separated by commas (0 = all AZs), groups separated by semicolons", field, group+1, raw)
+			}
+			if n == 0 {
+				explicitAll = true
+				continue
+			}
+			if !seen[n] {
+				seen[n] = true
+				azs = append(azs, n)
+			}
 		}
-		compute = n
+		if explicitAll && len(azs) > 0 {
+			return nil, false, fmt.Errorf("%s: group %d has value %q; 0 means all AZs and cannot be combined "+
+				"with specific AZs", field, group+1, raw)
+		}
 	}
 
 	if pgEnabled {
+		if len(azs) > 1 {
+			return nil, false, fmt.Errorf("%s: group %d lists AZs %v but has a placement group enabled; "+
+				"a placement group cannot span availability zones", field, group+1, azs)
+		}
 		pg := list.GetInt(pgAz, group, 0)
-		if compute > 0 && pg > 0 && compute != pg {
-			return 0, false, fmt.Errorf("%s: group %d asks for AZ %d but the placement group AZ (pgAzIndex) is %d; "+
-				"set only one of them, or make them equal", field, group+1, compute, pg)
+		if len(azs) == 1 && pg > 0 && azs[0] != pg {
+			return nil, false, fmt.Errorf("%s: group %d asks for AZ %d but the placement group AZ (pgAzIndex) is %d; "+
+				"set only one of them, or make them equal", field, group+1, azs[0], pg)
 		}
 		switch {
-		case compute > 0:
-			return compute, false, nil
+		case len(azs) == 1:
+			return azs, false, nil
 		case pg > 0:
-			return pg, false, nil
+			return []int{pg}, false, nil
 		default:
-			return azIndex, false, nil
+			return []int{azIndex}, false, nil
 		}
+	}
+
+	if efaEnabled && (len(azs) > 1 || explicitAll) {
+		return nil, false, fmt.Errorf("%s: group %d spans multiple availability zones but has EFA enabled; "+
+			"EFA is not supported across availability zones", field, group+1)
 	}
 
 	if computeSet {
-		if compute == 0 {
-			return 0, true, nil
+		if explicitAll {
+			return nil, true, nil
 		}
-		return compute, false, nil
+		return azs, false, nil
 	}
 	if azIndex > 0 {
-		return azIndex, false, nil
+		return []int{azIndex}, false, nil
 	}
-	return 0, true, nil
+	return nil, true, nil
 }
 
-// queueSubnetIds 把 resolveQueueAzIndex 的结果换成子网列表；配置有误时终止合成。
-func queueSubnetIds(field string, group int, computeAz, pgAz string, pgEnabled bool, pcInstance *ParallelClusterInstanceConfig,
-	computeNodeSubnetIds []string, ctx *interfaces.ForgeContext) []string {
-	azIndex, allSubnets, err := resolveQueueAzIndex(field, group, computeAz, pgAz, pgEnabled, pcInstance.AzIndex)
+// queueSubnetIds 把 resolveQueueAzs 的结果换成子网列表；配置有误时终止合成。
+func queueSubnetIds(field string, group int, computeAz, pgAz string, pgEnabled, efaEnabled bool,
+	pcInstance *ParallelClusterInstanceConfig, computeNodeSubnetIds []string, ctx *interfaces.ForgeContext) []string {
+	azs, allSubnets, err := resolveQueueAzs(field, group, computeAz, pgAz, pgEnabled, efaEnabled, pcInstance.AzIndex)
 	if err != nil {
 		log.Fatalf("ParallelCluster forge %q: %v", pcInstance.GetID(), err)
 	}
 	if allSubnets {
 		return computeNodeSubnetIds
 	}
-	return []string{aws.SelectSubnetIdByAzIndex(azIndex, ctx.VPC, awsec2.SubnetType_PRIVATE_WITH_EGRESS)}
+
+	// computeAzIndex 列了多个 AZ 时逐个校验：SelectSubnetIdByAzIndex 遇到 VPC 里不存在
+	// 的 AZ 只打一行警告、回落到第一个子网，多个 AZ 就可能悄悄塌成同一个子网，而 pcluster
+	// 要求同一队列的子网各在不同 AZ。单个 AZ 保持原有行为不变。
+	subnetIds := make([]string, 0, len(azs))
+	seen := map[string]int{}
+	for _, az := range azs {
+		id := aws.SelectSubnetIdByAzIndex(az, ctx.VPC, awsec2.SubnetType_PRIVATE_WITH_EGRESS)
+		if prev, dup := seen[id]; dup && len(azs) > 1 {
+			// 子网 ID 在合成期是 CDK token（形如 ${Token[...]}），打出来没有信息量，所以不打。
+			log.Fatalf("ParallelCluster forge %q: %s: group %d lists AZ %d and AZ %d, which resolve to the same "+
+				"subnet; at least one of them has no private subnet in this VPC (AZ numbers start at 1)",
+				pcInstance.GetID(), field, group+1, prev, az)
+		}
+		seen[id] = az
+		subnetIds = append(subnetIds, id)
+	}
+	return subnetIds
 }
 
 func getSlurmQueues(pcInstance *ParallelClusterInstanceConfig, computeNodeSubnetIds []string, computeNodeSg awsec2.SecurityGroup, ctx *interfaces.ForgeContext) []map[string]interface{} {
@@ -1230,7 +1280,7 @@ func getSlurmQueues(pcInstance *ParallelClusterInstanceConfig, computeNodeSubnet
 
 		// 构建当前分组的网络配置
 		cpuSubnetIds := queueSubnetIds("computeAzIndex", idx, pcInstance.ComputeAzIndex, pcInstance.PgAzIndex,
-			pgEnabled, pcInstance, computeNodeSubnetIds, ctx)
+			pgEnabled, efaEnabled, pcInstance, computeNodeSubnetIds, ctx)
 
 		cpuNetworkingConfig := map[string]interface{}{
 			"SubnetIds":      cpuSubnetIds,
@@ -1363,7 +1413,7 @@ func getSlurmQueues(pcInstance *ParallelClusterInstanceConfig, computeNodeSubnet
 
 			// 构建当前分组的 GPU 网络配置
 			gpuSubnetIds := queueSubnetIds("gpuComputeAzIndex", idx, pcInstance.GpuComputeAzIndex, pcInstance.GpuPgAzIndex,
-				gpuPgEnabled, pcInstance, computeNodeSubnetIds, ctx)
+				gpuPgEnabled, gpuEfaEnabled, pcInstance, computeNodeSubnetIds, ctx)
 
 			gpuNetworkingConfig := map[string]interface{}{
 				"SubnetIds":      gpuSubnetIds,
