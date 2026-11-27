@@ -164,6 +164,34 @@ InfraForge 使用 JSON 配置文件来定义基础设施。主要配置文件是
 `storageCapacityGiB`、`perUnitStorageThroughput`、`removalPolicy` 等）都不适用，会被
 忽略。若查询失败且没有显式提供这些值，合成会报错终止，而不是产出一个永远挂不上的卷。
 
+### ParallelCluster：计算队列所在的可用区
+
+`azIndex` 决定头节点的 AZ；`computeAzIndex`（CPU 队列组）与 `gpuComputeAzIndex`（GPU
+队列组）决定计算队列的 AZ。之所以分开，是因为 ParallelCluster 不允许在集群建好后再改
+头节点子网，而队列子网可以通过更新调整 —— 以后要把计算节点挪到别的 AZ，只改
+`computeAzIndex` 即可。
+
+```json
+"defaults": { "azIndex": 1, "computeAzIndex": "1", "gpuComputeAzIndex": "1" }
+```
+
+取值从 1 开始，逗号分隔，每个队列组一个值（队列组就是 `computeNodeType` /
+`gpuInstanceType` 里用 `;` 分开的各段），超出的组沿用最后一个值。对每一组：
+
+- `computeAzIndex` 为非零值 → 用这个 AZ；为 `0` → 跨所有 AZ。
+- 不写 → 跟随 `azIndex`，计算节点与头节点同一个 AZ。
+- 该组的 spot 队列与按需队列使用同一组子网。
+- 该组开了放置组时，队列一定是单 AZ：`0` 按跟随 `azIndex` 处理；未写
+  `computeAzIndex` 时仍会读取旧的 `pgAzIndex` / `gpuPgAzIndex`。两者都写了非零值且不相等
+  时报错。
+- 不是非负整数的值会报错，而不是静默回落。
+
+升级提示：加入这个字段之前，没开放置组的队列会跨所有 AZ；现在改为跟随 `azIndex`。对已有
+集群而言这相当于从这些队列里移除子网，ParallelCluster 只在计算集群停止时才接受
+（`pcluster update-compute-fleet --status STOP_REQUESTED`）—— `QueueUpdateStrategy` 默认是
+`COMPUTE_FLEET_STOP`，InfraForge 没有设置它。想让这类集群保持原样，写
+`"computeAzIndex": "0"`（以及 `"gpuComputeAzIndex": "0"`）。
+
 ## 支持的 Forge 类型
 
 InfraForge 目前支持以下 forge 类型：

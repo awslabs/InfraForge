@@ -5,6 +5,8 @@ package parallelcluster
 
 import (
 	"fmt"
+	"log"
+	"strconv"
 	"strings"
 
 
@@ -73,7 +75,15 @@ type ParallelClusterInstanceConfig struct {
 	// Database configuration for Slurm accounting (auto-enabled if RDS dependency exists)
 	DatabaseName          string `json:"databaseName,omitempty"`  // 数据库名称，需要手动指定
 	PlacementGroupId      string `json:"placementGroupId,omitempty"`
-	PgAzIndex            string `json:"pgAzIndex,omitempty"` // 逗号分隔，按分组位置对应
+	PgAzIndex            string `json:"pgAzIndex,omitempty"` // 逗号分隔，按分组位置对应；兼容字段，建议改用 computeAzIndex
+
+	// 计算队列所在的可用区（逗号分隔，按分组位置对应，越界沿用最后一个值）。
+	// 不填时跟随 azIndex，与头节点同一个 AZ；显式写 0 表示跨所有 AZ。
+	// 与 azIndex 分开，是因为头节点子网建好后 pcluster 不允许再改，而计算队列
+	// 的子网可以在更新时调整 —— 想换计算节点 AZ 时只改这个字段。
+	// 规则见 resolveQueueAzIndex。
+	ComputeAzIndex    string `json:"computeAzIndex,omitempty"`
+	GpuComputeAzIndex string `json:"gpuComputeAzIndex,omitempty"`
 
 	// Spot queue configuration (逗号分隔，按分组位置对应)
 	DisableCpuSpotQueue string `json:"disableCpuSpotQueue,omitempty"`
@@ -272,12 +282,6 @@ func (f *ParallelClusterForge) Create(ctx *interfaces.ForgeContext) interface{} 
 					pcInstance.DiskType,
 				),
 			},
-			"CustomActions": map[string]interface{}{
-				"OnNodeConfigured": map[string]interface{}{
-					"Script": getOnNodeConfiguredScriptPath(pcInstance),
-					"Args": []string{pcInstance.UserDataToken},
-				},
-			},
 		},
 		"Scheduling": map[string]interface{}{
 			"Scheduler": "slurm",
@@ -285,6 +289,19 @@ func (f *ParallelClusterForge) Create(ctx *interfaces.ForgeContext) interface{} 
 		},
 	}
 	
+	// 头节点的 OnNodeConfigured：与计算队列一致，只有给了 userDataToken 才下发。
+	// 原先这里写在字面量里、不加判断，没有 token 时会输出 Script: "" 与 Args: [""]，
+	// 而 pcluster 要求 Script 是 s3:// 或 https:// 地址。
+	if pcInstance.UserDataToken != "" {
+		headNode := clusterConfig["HeadNode"].(map[string]interface{})
+		headNode["CustomActions"] = map[string]interface{}{
+			"OnNodeConfigured": map[string]interface{}{
+				"Script": getOnNodeConfiguredScriptPath(pcInstance),
+				"Args":   []string{pcInstance.UserDataToken},
+			},
+		}
+	}
+
 	// 添加集群顶层 Tags（应用于 HeadNode 和所有计算节点）
 	if pcInstance.Tags != "" {
 		clusterConfig["Tags"] = parseTagsToList(pcInstance.Tags)
@@ -615,6 +632,15 @@ func (f *ParallelClusterForge) MergeConfigs(defaults config.InstanceConfig, inst
 
 	if parallelClusterInstance.PgAzIndex != "" {
 		merged.PgAzIndex = parallelClusterInstance.PgAzIndex
+	}
+
+	// computeAzIndex / gpuComputeAzIndex：MergeConfigs 是逐字段搬运的，漏搬就等于
+	// 配置写了也读不到，且不会报错（lustre 的 fileSystemId 就这样失效过）。
+	if parallelClusterInstance.ComputeAzIndex != "" {
+		merged.ComputeAzIndex = parallelClusterInstance.ComputeAzIndex
+	}
+	if parallelClusterInstance.GpuComputeAzIndex != "" {
+		merged.GpuComputeAzIndex = parallelClusterInstance.GpuComputeAzIndex
 	}
 
 	if parallelClusterInstance.Policies != "" {
@@ -1005,6 +1031,78 @@ func getComputeCustomAmi(pcInstance *ParallelClusterInstanceConfig) string {
 }
 
 // getSlurmQueues 函数用于根据配置生成Slurm队列配置
+// resolveQueueAzIndex 决定第 group 组计算队列放在哪个可用区。
+//
+// 返回 (azIndex, allSubnets, err)：allSubnets 为 true 表示跨所有 AZ（用全部计算子网），
+// 否则用 azIndex 指定的那个 AZ 的子网（azIndex 为 0 时沿用 SelectSubnetIdByAzIndex
+// 的默认选择，与改动前放置组路径的行为一致）。
+//
+// 优先级，前者优先：
+//  1. computeAzIndex[group] —— 新字段，计算队列专用。
+//  2. pgAzIndex[group]      —— 兼容字段，只在本组开了放置组时读取（改动前就是如此）。
+//  3. azIndex               —— 与头节点同一个 AZ。
+//  4. 以上都没有 AZ（azIndex 也为 0）且未开放置组 —— 跨所有 AZ，即改动前的行为。
+//
+// computeAzIndex 显式写 0 表示跨所有 AZ；但放置组不能跨 AZ，所以开了放置组时
+// 0 按「跟随 azIndex」处理，与改动前 pgAzIndex 为 0 时的回落一致。
+//
+// 两种情形直接报错，而不是悄悄选一个：开了放置组、computeAzIndex 与 pgAzIndex
+// 都给了非零值且不相等；computeAzIndex 某组的值不是非负整数。list.GetInt 解析失败
+// 会静默返回默认值，用在这里就会把写错的 AZ 悄悄换成别的 AZ。
+func resolveQueueAzIndex(field string, group int, computeAz, pgAz string, pgEnabled bool, azIndex int) (int, bool, error) {
+	raw := list.SplitGet(computeAz, ",", group)
+	computeSet := raw != ""
+	compute := 0
+	if computeSet {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			return 0, false, fmt.Errorf("%s: group %d has value %q, want a non-negative integer (0 = all AZs)",
+				field, group+1, raw)
+		}
+		compute = n
+	}
+
+	if pgEnabled {
+		pg := list.GetInt(pgAz, group, 0)
+		if compute > 0 && pg > 0 && compute != pg {
+			return 0, false, fmt.Errorf("%s: group %d asks for AZ %d but the placement group AZ (pgAzIndex) is %d; "+
+				"set only one of them, or make them equal", field, group+1, compute, pg)
+		}
+		switch {
+		case compute > 0:
+			return compute, false, nil
+		case pg > 0:
+			return pg, false, nil
+		default:
+			return azIndex, false, nil
+		}
+	}
+
+	if computeSet {
+		if compute == 0 {
+			return 0, true, nil
+		}
+		return compute, false, nil
+	}
+	if azIndex > 0 {
+		return azIndex, false, nil
+	}
+	return 0, true, nil
+}
+
+// queueSubnetIds 把 resolveQueueAzIndex 的结果换成子网列表；配置有误时终止合成。
+func queueSubnetIds(field string, group int, computeAz, pgAz string, pgEnabled bool, pcInstance *ParallelClusterInstanceConfig,
+	computeNodeSubnetIds []string, ctx *interfaces.ForgeContext) []string {
+	azIndex, allSubnets, err := resolveQueueAzIndex(field, group, computeAz, pgAz, pgEnabled, pcInstance.AzIndex)
+	if err != nil {
+		log.Fatalf("ParallelCluster forge %q: %v", pcInstance.GetID(), err)
+	}
+	if allSubnets {
+		return computeNodeSubnetIds
+	}
+	return []string{aws.SelectSubnetIdByAzIndex(azIndex, ctx.VPC, awsec2.SubnetType_PRIVATE_WITH_EGRESS)}
+}
+
 func getSlurmQueues(pcInstance *ParallelClusterInstanceConfig, computeNodeSubnetIds []string, computeNodeSg awsec2.SecurityGroup, ctx *interfaces.ForgeContext) []map[string]interface{} {
 	// 处理逗号分隔的实例类型列表
 	getInstancesConfig := func(instanceTypeStr string) []map[string]interface{} {
@@ -1131,17 +1229,8 @@ func getSlurmQueues(pcInstance *ParallelClusterInstanceConfig, computeNodeSubnet
 		pgEnabled := list.GetBool(pcInstance.PlacementGroupEnabled, idx, false)
 
 		// 构建当前分组的网络配置
-		var cpuSubnetIds []string
-		if pgEnabled {
-			azIndex := list.GetInt(pcInstance.PgAzIndex, idx, pcInstance.AzIndex)
-			if azIndex == 0 {
-				azIndex = pcInstance.AzIndex
-			}
-			subnetId := aws.SelectSubnetIdByAzIndex(azIndex, ctx.VPC, awsec2.SubnetType_PRIVATE_WITH_EGRESS)
-			cpuSubnetIds = []string{subnetId}
-		} else {
-			cpuSubnetIds = computeNodeSubnetIds
-		}
+		cpuSubnetIds := queueSubnetIds("computeAzIndex", idx, pcInstance.ComputeAzIndex, pcInstance.PgAzIndex,
+			pgEnabled, pcInstance, computeNodeSubnetIds, ctx)
 
 		cpuNetworkingConfig := map[string]interface{}{
 			"SubnetIds":      cpuSubnetIds,
@@ -1273,17 +1362,8 @@ func getSlurmQueues(pcInstance *ParallelClusterInstanceConfig, computeNodeSubnet
 			gpuPgEnabled := list.GetBool(pcInstance.GpuPlacementGroupEnabled, idx, false)
 
 			// 构建当前分组的 GPU 网络配置
-			var gpuSubnetIds []string
-			if gpuPgEnabled {
-				azIndex := list.GetInt(pcInstance.GpuPgAzIndex, idx, pcInstance.AzIndex)
-				if azIndex == 0 {
-					azIndex = pcInstance.AzIndex
-				}
-				subnetId := aws.SelectSubnetIdByAzIndex(azIndex, ctx.VPC, awsec2.SubnetType_PRIVATE_WITH_EGRESS)
-				gpuSubnetIds = []string{subnetId}
-			} else {
-				gpuSubnetIds = computeNodeSubnetIds
-			}
+			gpuSubnetIds := queueSubnetIds("gpuComputeAzIndex", idx, pcInstance.GpuComputeAzIndex, pcInstance.GpuPgAzIndex,
+				gpuPgEnabled, pcInstance, computeNodeSubnetIds, ctx)
 
 			gpuNetworkingConfig := map[string]interface{}{
 				"SubnetIds":      gpuSubnetIds,

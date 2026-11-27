@@ -171,6 +171,37 @@ When `fileSystemId` is set, the creation parameters (`deploymentType`, `storageT
 are ignored. If the lookup fails and the values were not supplied, synthesis stops with
 an error instead of emitting a volume that would never mount.
 
+### ParallelCluster: availability zone of the compute queues
+
+`azIndex` places the head node; `computeAzIndex` (CPU queue groups) and
+`gpuComputeAzIndex` (GPU queue groups) place the compute queues. They are separate
+because ParallelCluster does not allow the head node subnet to change after the cluster
+is created, while queue subnets can be changed by an update — to move compute nodes to
+another AZ later, change only `computeAzIndex`.
+
+```json
+"defaults": { "azIndex": 1, "computeAzIndex": "1", "gpuComputeAzIndex": "1" }
+```
+
+Values are 1-based and comma-separated, one per queue group (the groups are the
+`;`-separated parts of `computeNodeType` / `gpuInstanceType`); the last value applies to
+any further groups. For each group:
+
+- `computeAzIndex` set to a non-zero value → that AZ. `0` → all AZs.
+- not set → follows `azIndex`, so compute nodes share the head node's AZ.
+- the spot queue of a group uses the same subnets as its on-demand queue.
+- with the placement group enabled for the group the queue is always single-AZ: `0`
+  follows `azIndex`, and the older `pgAzIndex` / `gpuPgAzIndex` is still honoured when
+  `computeAzIndex` is not set. Setting both to different non-zero values is an error.
+- a value that is not a non-negative integer is an error rather than a silent fallback.
+
+Upgrading note: before this field existed, queues without a placement group spanned
+every AZ. They now follow `azIndex`. For an existing cluster that change removes subnets
+from those queues, which ParallelCluster only applies with the compute fleet stopped
+(`pcluster update-compute-fleet --status STOP_REQUESTED`) — `QueueUpdateStrategy`
+defaults to `COMPUTE_FLEET_STOP` and InfraForge does not set it. To keep such a cluster as it
+was, set `"computeAzIndex": "0"` (and `"gpuComputeAzIndex": "0"`).
+
 ## Supported Forge Types
 
 InfraForge currently supports the following forge types:
