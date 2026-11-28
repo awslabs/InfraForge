@@ -31,7 +31,7 @@ forges:
       fileSystemVersion: "2.15"
       storageType: ssd
       perUnitStorageThroughput: 250
-      removalPolicy: destory
+      removalPolicy: destroy
       storageCapacityGiB: 1200
     instances:
       - id: lustre1

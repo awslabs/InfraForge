@@ -78,8 +78,8 @@ type ParallelClusterInstanceConfig struct {
 	PgAzIndex            string `json:"pgAzIndex,omitempty"` // 逗号分隔，按分组位置对应；兼容字段，建议改用 computeAzIndex
 
 	// 计算队列所在的可用区。写法与 computeNodeType 一致：分号分组，组内逗号列出 AZ，
-	// 例如 "1;1,2"；组数比值多时沿用最后一组。不填时跟随 azIndex，与头节点同一个 AZ；
-	// 某组写 0 表示该组跨所有 AZ。
+	// 例如 "1;1,2"；组数比值多时沿用最后一组。0 或不写表示跨所有 AZ（加入本字段之前
+	// 的行为）；开了放置组的组始终单 AZ。
 	// 与 azIndex 分开，是因为头节点子网建好后 pcluster 不允许再改，而计算队列
 	// 的子网可以在更新时调整 —— 想换计算节点 AZ 时只改这个字段。
 	// 规则见 resolveQueueAzs。
@@ -95,6 +95,11 @@ type ParallelClusterInstanceConfig struct {
 	GpuInstanceType    string `json:"gpuInstanceType,omitempty"`
 	GpuMinSize         int    `json:"gpuMinSize,omitempty"`
 	GpuMaxSize         int    `json:"gpuMaxSize,omitempty"`
+
+	// spot 队列每个计算资源的 MaxCount。不写时沿用 maxSize / gpuMaxSize（改动前的行为）。
+	// spot 队列的 MinCount 固定为 0：spot 节点随时可能被回收，不适合常驻。
+	SpotMaxSize    int `json:"spotMaxSize,omitempty"`
+	GpuSpotMaxSize int `json:"gpuSpotMaxSize,omitempty"`
 	
 	// EFA configuration for GPU queue (逗号分隔，按分组位置对应)
 	GpuEnableEfa       string `json:"gpuEnableEfa,omitempty"`
@@ -130,6 +135,12 @@ type ParallelClusterInstanceConfig struct {
 }
 
 // ParallelClusterForge implements the Forge interface for AWS ParallelCluster
+// defaultParallelClusterVersion 是配置未写 version 时使用的 ParallelCluster 版本。
+// 3.16.3 已实测部署通过；其自定义资源模板在 cn-north-1、cn-northwest-1、us-east-1、
+// ap-northeast-1 均可下载，参数（AdditionalIamPolicies、CustomBucket、CustomLambdaRole）
+// 与 3.14.2 相同。
+const defaultParallelClusterVersion = "3.16.3"
+
 type ParallelClusterForge struct {
 	cluster awscdk.CustomResource
 }
@@ -213,6 +224,11 @@ func (f *ParallelClusterForge) Create(ctx *interfaces.ForgeContext) interface{} 
 		ServiceTimeout: jsii.Number(1800),
 	})
 	*/
+
+	// 不写 version 时 URL 会拼成 .../parallelcluster//templates/...，部署时才失败。
+	if pcInstance.Version == "" {
+		pcInstance.Version = defaultParallelClusterVersion
+	}
 
 	// 创建Provider Stack作为嵌套堆栈
 	var templateUrl string
@@ -683,6 +699,13 @@ func (f *ParallelClusterForge) MergeConfigs(defaults config.InstanceConfig, inst
 	if parallelClusterInstance.GpuMaxSize != 0 {
 		merged.GpuMaxSize = parallelClusterInstance.GpuMaxSize
 	}
+
+	if parallelClusterInstance.SpotMaxSize != 0 {
+		merged.SpotMaxSize = parallelClusterInstance.SpotMaxSize
+	}
+	if parallelClusterInstance.GpuSpotMaxSize != 0 {
+		merged.GpuSpotMaxSize = parallelClusterInstance.GpuSpotMaxSize
+	}
 	
 	// 合并 GPU 队列的 EFA 配置
 	if parallelClusterInstance.GpuEnableEfa != "" {
@@ -1031,7 +1054,6 @@ func getComputeCustomAmi(pcInstance *ParallelClusterInstanceConfig) string {
 	return pcInstance.CustomAmi
 }
 
-// getSlurmQueues 函数用于根据配置生成Slurm队列配置
 // resolveQueueAzs 决定第 group 组计算队列放在哪些可用区。
 //
 // 写法与 computeNodeType 一致：分号分组，组内逗号列出 AZ（从 1 开始）。例如
@@ -1046,15 +1068,16 @@ func getComputeCustomAmi(pcInstance *ParallelClusterInstanceConfig) string {
 // 每组的决定次序，前者优先：
 //  1. computeAzIndex 的这一组 —— 计算队列专用。
 //  2. pgAzIndex 的这一组      —— 兼容字段，逗号逐组取值，只在本组开了放置组时读取。
-//  3. azIndex                 —— 与头节点同一个 AZ。
-//  4. 以上都没有 AZ（azIndex 也为 0）且未开放置组 —— 跨所有 AZ，即改动前的行为。
+//  3. 未开放置组 —— 跨所有 AZ。不写与写 0 等价，都是加入 computeAzIndex 之前的行为，
+//     所以老配置升级后队列子网不变。开了放置组时回落到 azIndex（同样是旧行为）。
 //
 // 下列情形直接报错，而不是悄悄选一个（list.GetInt 解析失败会静默回落到默认值，
 // 用在这里就会把队列放到没人要的 AZ）：
 //   - 某个值不是非负整数，或 0 与其他 AZ 写在同一组；
 //   - 开了放置组却列了多个 AZ，或写 0 要跨 AZ（放置组不能跨 AZ）——
 //     但为兼容改动前的语义，放置组下单独的 0 按「跟随 azIndex」处理；
-//   - 开了 EFA 却列了多个 AZ 或写 0（pcluster：EFA 不支持跨可用区）；
+//   - 开了 EFA 却列了多个 AZ（pcluster：EFA 不支持跨可用区）。0 与不写等价，都是旧
+//     行为，不报错 —— 否则照默认配置写 "0" 的 EFA 组会突然合成失败；
 //   - 开了放置组，computeAzIndex 与 pgAzIndex 都给了非零值且不相等。
 func resolveQueueAzs(field string, group int, computeAz, pgAz string, pgEnabled, efaEnabled bool, azIndex int) ([]int, bool, error) {
 	raw := list.SplitGet(computeAz, ";", group)
@@ -1106,19 +1129,13 @@ func resolveQueueAzs(field string, group int, computeAz, pgAz string, pgEnabled,
 		}
 	}
 
-	if efaEnabled && (len(azs) > 1 || explicitAll) {
+	if efaEnabled && len(azs) > 1 {
 		return nil, false, fmt.Errorf("%s: group %d spans multiple availability zones but has EFA enabled; "+
 			"EFA is not supported across availability zones", field, group+1)
 	}
 
-	if computeSet {
-		if explicitAll {
-			return nil, true, nil
-		}
+	if computeSet && !explicitAll {
 		return azs, false, nil
-	}
-	if azIndex > 0 {
-		return []int{azIndex}, false, nil
 	}
 	return nil, true, nil
 }
@@ -1153,7 +1170,42 @@ func queueSubnetIds(field string, group int, computeAz, pgAz string, pgEnabled, 
 	return subnetIds
 }
 
+// validatePerGroupBools 检查按组布尔字段（逗号逐组取值）的每个元素。list.GetBool 只认
+// "true"（不区分大小写），其余一律当 false —— "ture"、"yes"、"1" 都会悄悄变成 false，
+// 例如 disableCpuSpotQueue 拼错后 spot 队列照样生成，enableEfa 拼错后 EFA 静默关闭。
+func validatePerGroupBools(pcInstance *ParallelClusterInstanceConfig) error {
+	fields := []struct {
+		name  string
+		value string
+	}{
+		{"enableEfa", pcInstance.EnableEfa},
+		{"placementGroupEnabled", pcInstance.PlacementGroupEnabled},
+		{"disableCpuSpotQueue", pcInstance.DisableCpuSpotQueue},
+		{"gpuEnableEfa", pcInstance.GpuEnableEfa},
+		{"gpuPlacementGroupEnabled", pcInstance.GpuPlacementGroupEnabled},
+		{"disableGpuSpotQueue", pcInstance.DisableGpuSpotQueue},
+	}
+	for _, f := range fields {
+		if f.value == "" {
+			continue
+		}
+		for i, part := range strings.Split(f.value, ",") {
+			part = strings.TrimSpace(part)
+			if !strings.EqualFold(part, "true") && !strings.EqualFold(part, "false") {
+				return fmt.Errorf("%s: group %d has value %q, want true or false (one value per group, "+
+					"separated by commas)", f.name, i+1, part)
+			}
+		}
+	}
+	return nil
+}
+
+// getSlurmQueues 函数用于根据配置生成Slurm队列配置
 func getSlurmQueues(pcInstance *ParallelClusterInstanceConfig, computeNodeSubnetIds []string, computeNodeSg awsec2.SecurityGroup, ctx *interfaces.ForgeContext) []map[string]interface{} {
+	if err := validatePerGroupBools(pcInstance); err != nil {
+		log.Fatalf("ParallelCluster forge %q: %v", pcInstance.GetID(), err)
+	}
+
 	// 处理逗号分隔的实例类型列表
 	getInstancesConfig := func(instanceTypeStr string) []map[string]interface{} {
 		instanceTypes := strings.Split(instanceTypeStr, ",")
@@ -1336,10 +1388,14 @@ func getSlurmQueues(pcInstance *ParallelClusterInstanceConfig, computeNodeSubnet
 
 		// Spot 队列（可通过 disableCpuSpotQueue 禁用，适用于不支持 spot 的实例如 hpc8a）
 		if !list.GetBool(pcInstance.DisableCpuSpotQueue, idx, false) {
+			cpuSpotMaxSize := pcInstance.MaxSize
+			if pcInstance.SpotMaxSize > 0 {
+				cpuSpotMaxSize = pcInstance.SpotMaxSize
+			}
 			cpuSpotComputeResources := createComputeResources(
 				instanceTypeGroup,
 				0,
-				pcInstance.MaxSize,
+				cpuSpotMaxSize,
 				pcInstance.DisableSimultaneousMultithreading,
 				"cpu-spot",
 			)
@@ -1465,10 +1521,14 @@ func getSlurmQueues(pcInstance *ParallelClusterInstanceConfig, computeNodeSubnet
 
 			// Spot 队列（可通过 disableGpuSpotQueue 禁用，适用于不支持 spot 的实例）
 			if !list.GetBool(pcInstance.DisableGpuSpotQueue, idx, false) {
+				gpuSpotMaxSize := gpuMaxSize
+				if pcInstance.GpuSpotMaxSize > 0 {
+					gpuSpotMaxSize = pcInstance.GpuSpotMaxSize
+				}
 				gpuSpotComputeResources := createComputeResources(
 					instanceTypeGroup,
 					0,
-					gpuMaxSize,
+					gpuSpotMaxSize,
 					pcInstance.DisableSimultaneousMultithreading,
 					"gpu-spot",
 				)

@@ -6,6 +6,8 @@ package lustre
 import (
 	"testing"
 
+	"github.com/aws/aws-cdk-go/awscdk/v2"
+
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsfsx"
 	"github.com/awslabs/InfraForge/core/config"
 )
@@ -165,5 +167,69 @@ func TestDeploymentTypeSpellingVariantsAgree(t *testing.T) {
 				"accepted by parseDeploymentType but not by the throughput default",
 				spelling)
 		}
+	}
+}
+
+// TestValidateCreationEnums 锁住「新建参数写错就报错」。最要紧的是 removalPolicy：
+// 解析器对不认识的值回落到 DESTROY，"retian" 会让删栈时连数据一起删掉（已实测，
+// 改动前合成出 DeletionPolicy: Delete 且无任何提示）。
+func TestValidateCreationEnums(t *testing.T) {
+	bad := []LustreInstanceConfig{
+		{RemovalPolicy: "retian"},
+		{RemovalPolicy: " retain "}, // parse* 不去空格，会落到 DESTROY，所以这里也必须拒绝
+		{DeploymentType: "persistant2"},
+		{StorageType: "hhd"},
+		{DataCompressionType: "zstd"},
+		{FileSystemVersion: "2.16"},
+	}
+	for _, inst := range bad {
+		inst := inst
+		if err := validateCreationEnums(&inst); err == nil {
+			t.Errorf("%+v: expected an error — the parser would silently fall back to a default", inst)
+		}
+	}
+
+	good := LustreInstanceConfig{
+		RemovalPolicy: "RETAIN", DeploymentType: "persistent-2", StorageType: "Intelligent_Tiering",
+		DataCompressionType: "LZ4", FileSystemVersion: "2.15",
+	}
+	if err := validateCreationEnums(&good); err != nil {
+		t.Errorf("valid spellings rejected: %v", err)
+	}
+	// 早先出货配置里的拼写错误，客户配置里普遍存在：放行（按 destroy 处理）而不是报错。
+	if err := validateCreationEnums(&LustreInstanceConfig{RemovalPolicy: "destory"}); err != nil {
+		t.Errorf("legacy misspelling \"destory\" must stay accepted, got %v", err)
+	}
+	if got := parseRemovalPolicy("destory"); got != awscdk.RemovalPolicy_DESTROY {
+		t.Errorf("parseRemovalPolicy(destory) = %v, want DESTROY", got)
+	}
+	if err := validateCreationEnums(&LustreInstanceConfig{}); err != nil {
+		t.Errorf("empty values must mean defaults, got %v", err)
+	}
+}
+
+// TestValidateCreationEnumsMatchesParsers 确认校验放行的每个值，解析器都识别为对应的
+// 那个值，而不是碰巧落到默认分支。两边的取值表一旦不同步，就会「校验通过、解析错了」。
+func TestValidateCreationEnumsMatchesParsers(t *testing.T) {
+	if got := parseRemovalPolicy("retain"); got != awscdk.RemovalPolicy_RETAIN {
+		t.Errorf("parseRemovalPolicy(retain) = %v", got)
+	}
+	for in, want := range map[string]awsfsx.LustreDeploymentType{
+		"scratch1": awsfsx.LustreDeploymentType_SCRATCH_1, "scratch2": awsfsx.LustreDeploymentType_SCRATCH_2,
+		"persistent1": awsfsx.LustreDeploymentType_PERSISTENT_1, "persistent2": awsfsx.LustreDeploymentType_PERSISTENT_2,
+	} {
+		if got := parseDeploymentType(in); got != want {
+			t.Errorf("parseDeploymentType(%s) = %v, want %v", in, got, want)
+		}
+	}
+	for in, want := range map[string]awsfsx.StorageType{
+		"ssd": awsfsx.StorageType_SSD, "hdd": awsfsx.StorageType_HDD, "intelligenttiering": awsfsx.StorageType_INTELLIGENT_TIERING,
+	} {
+		if got := parseStorageType(in); got != want {
+			t.Errorf("parseStorageType(%s) = %v, want %v", in, got, want)
+		}
+	}
+	if got := parseDataCompressionType("lz4"); got != awsfsx.LustreDataCompressionType_LZ4 {
+		t.Errorf("parseDataCompressionType(lz4) = %v", got)
 	}
 }

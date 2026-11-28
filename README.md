@@ -171,6 +171,12 @@ When `fileSystemId` is set, the creation parameters (`deploymentType`, `storageT
 are ignored. If the lookup fails and the values were not supplied, synthesis stops with
 an error instead of emitting a volume that would never mount.
 
+When creating a file system, an unrecognised `deploymentType`, `storageType`,
+`dataCompressionType`, `removalPolicy` or `fileSystemVersion` is an error. Previously
+such values silently fell back to defaults — for `removalPolicy` that default is DESTROY,
+so a misspelt `retain` would delete the data with the stack. The misspelling `destory`,
+which older shipped configs contained, is still accepted as `destroy` with a warning.
+
 ### ParallelCluster: availability zone of the compute queues
 
 `azIndex` places the head node; `computeAzIndex` (CPU queue groups) and
@@ -189,25 +195,35 @@ The syntax mirrors `computeNodeType`: groups are separated by `;`, and within a 
 in AZ1 and AZ2. The last group applies to any further groups, so `"1"` puts every group
 in AZ1. For each group:
 
+- `0` or not set → all AZs. This is the default, and it is exactly how queues were placed
+  before the field existed, so existing configurations keep their queue subnets.
 - listed AZs → those AZs, in the given order (the `prioritized` allocation strategies
-  rank subnets by that order). `0` → all AZs.
-- not set → follows `azIndex`, so compute nodes share the head node's AZ.
+  rank subnets by that order).
 - the spot queue of a group uses the same subnets as its on-demand queue.
 - with the placement group enabled for the group the queue is always single-AZ: listing
-  several AZs is an error, a lone `0` follows `azIndex`, and the older `pgAzIndex` /
+  several AZs is an error, `0` or not set follows `azIndex`, and the older `pgAzIndex` /
   `gpuPgAzIndex` (one value per group, comma-separated) is still honoured when
   `computeAzIndex` is not set. Setting both to different non-zero values is an error.
-- with EFA enabled for the group, several AZs or `0` is an error — ParallelCluster does
+- with EFA enabled for the group, listing several AZs is an error — ParallelCluster does
   not support EFA across availability zones.
 - anything that is not a non-negative number, `0` mixed with AZ numbers, or two AZs that
   resolve to the same subnet is an error rather than a silent fallback.
 
-Upgrading note: before this field existed, queues without a placement group spanned
-every AZ. They now follow `azIndex`. For an existing cluster that change removes subnets
-from those queues, which ParallelCluster only applies with the compute fleet stopped
-(`pcluster update-compute-fleet --status STOP_REQUESTED`) — `QueueUpdateStrategy`
-defaults to `COMPUTE_FLEET_STOP` and InfraForge does not set it. To keep such a cluster as it
-was, set `"computeAzIndex": "0"` (and `"gpuComputeAzIndex": "0"`).
+### ParallelCluster: queue sizes and other settings
+
+- `minSize` / `maxSize` (and `gpuMinSize` / `gpuMaxSize`) apply to **each compute
+  resource**, not to the queue as a whole. A group with N instance types gets N + 1
+  compute resources (one mixed `auto` resource plus one per type), so a queue can grow to
+  (N + 1) × `maxSize` nodes. `minSize` is applied to the `auto` resource only.
+- Spot queues always have `MinCount` 0. Their `MaxCount` is `spotMaxSize` /
+  `gpuSpotMaxSize`, falling back to `maxSize` / `gpuMaxSize` when unset or 0.
+- `disableCpuSpotQueue`, `disableGpuSpotQueue`, `enableEfa`, `gpuEnableEfa`,
+  `placementGroupEnabled` and `gpuPlacementGroupEnabled` take one value per group,
+  comma-separated, and each value must be `true` or `false`; anything else is an error
+  (previously any value other than `true` silently meant `false`).
+- `version` defaults to 3.16.3 when not set.
+- The `defaults` block of `configs/parallelcluster` lists every supported parameter, set
+  to its default value, so any of them can be copied into an instance and changed there.
 
 ## Supported Forge Types
 

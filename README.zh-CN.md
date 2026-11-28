@@ -164,6 +164,11 @@ InfraForge 使用 JSON 配置文件来定义基础设施。主要配置文件是
 `storageCapacityGiB`、`perUnitStorageThroughput`、`removalPolicy` 等）都不适用，会被
 忽略。若查询失败且没有显式提供这些值，合成会报错终止，而不是产出一个永远挂不上的卷。
 
+新建文件系统时，`deploymentType`、`storageType`、`dataCompressionType`、`removalPolicy`、
+`fileSystemVersion` 写了不认识的值会报错。以前这些值会静默回落到默认值 —— `removalPolicy`
+的默认是 DESTROY，把 `retain` 拼错就会在删栈时连数据一起删掉。早先出货配置里的拼写错误
+`destory` 仍按 `destroy` 接受，并给出提示。
+
 ### ParallelCluster：计算队列所在的可用区
 
 `azIndex` 决定头节点的 AZ；`computeAzIndex`（CPU 队列组）与 `gpuComputeAzIndex`（GPU
@@ -180,21 +185,30 @@ InfraForge 使用 JSON 配置文件来定义基础设施。主要配置文件是
 第 1 组在 AZ1，第 2 组在 AZ1 和 AZ2。组数比值多时沿用最后一组，所以 `"1"` 表示所有组都在
 AZ1。对每一组：
 
+- `0` 或不写 → 跨所有 AZ。这是默认值，也正是加入这个字段之前队列的放法，所以已有配置的
+  队列子网不会变。
 - 列出的 AZ → 用这些 AZ，并保留先后顺序（`prioritized` 类分配策略按这个顺序给子网排
-  优先级）；`0` → 跨所有 AZ。
-- 不写 → 跟随 `azIndex`，计算节点与头节点同一个 AZ。
+  优先级）。
 - 该组的 spot 队列与按需队列使用同一组子网。
-- 该组开了放置组时，队列一定是单 AZ：列多个 AZ 报错，单独的 `0` 按跟随 `azIndex` 处理；
+- 该组开了放置组时，队列一定是单 AZ：列多个 AZ 报错，`0` 或不写按跟随 `azIndex` 处理；
   未写 `computeAzIndex` 时仍会读取旧的 `pgAzIndex` / `gpuPgAzIndex`（逗号逐组取值）。两者
   都写了非零值且不相等时报错。
-- 该组开了 EFA 时，列多个 AZ 或写 `0` 报错 —— ParallelCluster 不支持 EFA 跨可用区。
+- 该组开了 EFA 时，列多个 AZ 报错 —— ParallelCluster 不支持 EFA 跨可用区。
 - 不是非负数字、`0` 与 AZ 编号混写、或两个 AZ 落到同一个子网，都会报错，而不是静默回落。
 
-升级提示：加入这个字段之前，没开放置组的队列会跨所有 AZ；现在改为跟随 `azIndex`。对已有
-集群而言这相当于从这些队列里移除子网，ParallelCluster 只在计算集群停止时才接受
-（`pcluster update-compute-fleet --status STOP_REQUESTED`）—— `QueueUpdateStrategy` 默认是
-`COMPUTE_FLEET_STOP`，InfraForge 没有设置它。想让这类集群保持原样，写
-`"computeAzIndex": "0"`（以及 `"gpuComputeAzIndex": "0"`）。
+### ParallelCluster：队列规模与其他参数
+
+- `minSize` / `maxSize`（以及 `gpuMinSize` / `gpuMaxSize`）作用在**每个计算资源**上，而不是
+  整个队列。有 N 个实例类型的组会生成 N + 1 个计算资源（一个混合的 `auto` 加每种类型各一个），
+  所以一个队列最多可以扩到 (N + 1) × `maxSize` 个节点。`minSize` 只加在 `auto` 上。
+- spot 队列的 `MinCount` 固定为 0；`MaxCount` 取 `spotMaxSize` / `gpuSpotMaxSize`，不写或为
+  0 时沿用 `maxSize` / `gpuMaxSize`。
+- `disableCpuSpotQueue`、`disableGpuSpotQueue`、`enableEfa`、`gpuEnableEfa`、
+  `placementGroupEnabled`、`gpuPlacementGroupEnabled` 每组一个值、逗号分隔，每个值必须是
+  `true` 或 `false`，其他写法都会报错（以前除了 `true` 以外的任何值都会被静默当成 `false`）。
+- 不写 `version` 时默认 3.16.3。
+- `configs/parallelcluster` 的 `defaults` 段列出了全部支持的参数并填了默认值，任何一项都可以
+  直接复制到某个 instance 里修改。
 
 ## 支持的 Forge 类型
 

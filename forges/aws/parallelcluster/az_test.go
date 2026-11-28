@@ -29,11 +29,10 @@ func TestResolveQueueAzs(t *testing.T) {
 		wantAzs   []int
 		wantAll   bool
 	}{
-		// 不写 computeAzIndex：跟随 azIndex（与头节点同一个 AZ）。
-		{"default follows azIndex", 0, "", "", false, false, 1, []int{1}, false},
-		// 都没有 AZ：保持改动前的跨所有 AZ。
-		{"nothing set keeps all AZs", 0, "", "", false, false, 0, nil, true},
-		// 0：该组跨所有 AZ（老集群想保持原样就这么写）。
+		// 不写 computeAzIndex 与写 0 等价：跨所有 AZ，即加入本字段之前的行为，
+		// 与 azIndex（头节点）无关。
+		{"unset means all AZs", 0, "", "", false, false, 1, nil, true},
+		{"unset with azIndex 0", 0, "", "", false, false, 0, nil, true},
 		{"explicit 0 means all AZs", 0, "0", "", false, false, 1, nil, true},
 		// 两级写法：分号分组，组内逗号列 AZ —— 与 computeNodeType 一致。
 		{"group 1 single AZ", 0, "1;1,2", "", false, false, 1, []int{1}, false},
@@ -52,10 +51,12 @@ func TestResolveQueueAzs(t *testing.T) {
 		// 放置组不能跨 AZ：单独的 0 按跟随 azIndex 处理（兼容改动前）。
 		{"pg explicit 0 is single AZ", 0, "0", "", true, false, 1, []int{1}, false},
 		// pgAzIndex 只在开了放置组时才读，与改动前一致。
-		{"pgAzIndex ignored without pg", 0, "", "3", false, false, 1, []int{1}, false},
+		{"pgAzIndex ignored without pg", 0, "", "3", false, false, 1, nil, true},
 		// EFA 单 AZ 没问题；不写时跟随 azIndex 也是单 AZ。
 		{"efa single AZ", 0, "2", "", false, true, 1, []int{2}, false},
-		{"efa default single AZ", 0, "", "", false, true, 1, []int{1}, false},
+		// EFA 组不写或写 0：保持旧行为，不报错（照默认配置写 "0" 的组不能突然失败）。
+		{"efa unset keeps old behaviour", 0, "", "", false, true, 1, nil, true},
+		{"efa explicit 0 keeps old behaviour", 0, "0", "", false, true, 1, nil, true},
 	}
 	for _, c := range cases {
 		azs, all, err := resolveQueueAzs("computeAzIndex", c.group, c.computeAz, c.pgAz, c.pg, c.efa, c.azIndex)
@@ -85,7 +86,6 @@ func TestResolveQueueAzsRejects(t *testing.T) {
 		{"0 mixed with AZs", 0, "0,1", "", false, false, "cannot be combined"},
 		{"placement group with several AZs", 0, "1,2", "", true, false, "placement group"},
 		{"EFA with several AZs", 0, "1,2", "", false, true, "EFA"},
-		{"EFA with all AZs", 0, "0", "", false, true, "EFA"},
 	}
 	for _, c := range cases {
 		_, _, err := resolveQueueAzs("computeAzIndex", c.group, c.computeAz, c.pgAz, c.pg, c.efa, 1)
@@ -117,5 +117,45 @@ func TestMergeConfigsCarriesComputeAzIndex(t *testing.T) {
 	}
 	if merged.GpuComputeAzIndex != "2" {
 		t.Errorf("merged.GpuComputeAzIndex = %q, want \"2\" — not carried over in MergeConfigs", merged.GpuComputeAzIndex)
+	}
+}
+
+// TestValidatePerGroupBools：按组布尔字段写错要报错。list.GetBool 把任何非 "true"
+// 的值当 false，"ture" 会让 disableCpuSpotQueue 失效、spot 队列照样生成（已实测）。
+func TestValidatePerGroupBools(t *testing.T) {
+	bad := []ParallelClusterInstanceConfig{
+		{DisableCpuSpotQueue: "ture"},
+		{DisableGpuSpotQueue: "yes"},
+		{EnableEfa: "true,1"},
+		{PlacementGroupEnabled: "true,"},
+		{GpuEnableEfa: "on"},
+		{GpuPlacementGroupEnabled: "false;true"},
+	}
+	for _, inst := range bad {
+		inst := inst
+		if err := validatePerGroupBools(&inst); err == nil {
+			t.Errorf("%+v: expected an error — the value would silently become false", inst)
+		}
+	}
+	good := ParallelClusterInstanceConfig{
+		EnableEfa: "true,false", PlacementGroupEnabled: "TRUE, False", DisableCpuSpotQueue: "true",
+	}
+	if err := validatePerGroupBools(&good); err != nil {
+		t.Errorf("valid values rejected: %v", err)
+	}
+}
+
+func TestMergeConfigsCarriesSpotMaxSize(t *testing.T) {
+	f := &ParallelClusterForge{}
+	defaults := &ParallelClusterInstanceConfig{BaseInstanceConfig: config.BaseInstanceConfig{ID: "pc"}}
+	instance := &ParallelClusterInstanceConfig{
+		BaseInstanceConfig: config.BaseInstanceConfig{ID: "pc"},
+		SpotMaxSize:        20,
+		GpuSpotMaxSize:     6,
+	}
+	merged := f.MergeConfigs(defaults, instance).(*ParallelClusterInstanceConfig)
+	if merged.SpotMaxSize != 20 || merged.GpuSpotMaxSize != 6 {
+		t.Errorf("merged spot max = (%d, %d), want (20, 6) — not carried over in MergeConfigs",
+			merged.SpotMaxSize, merged.GpuSpotMaxSize)
 	}
 }

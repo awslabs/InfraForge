@@ -60,6 +60,13 @@ func (l *LustreForge) Create(ctx *interfaces.ForgeContext) interface{} {
 		return l.createFromExisting(ctx, lustreInstance, fileSystemName)
 	}
 
+	// 新建参数写错就终止合成。下面的 parse* 对不认识的值都静默回落到默认值，
+	// 其中 removalPolicy 的默认是 DESTROY —— 把 "retain" 拼成 "retian" 会让删栈时
+	// 连带删掉文件系统和数据，且合成、部署都不会有任何提示。
+	if err := validateCreationEnums(lustreInstance); err != nil {
+		log.Fatalf("Lustre forge %q: %v", lustreInstance.GetID(), err)
+	}
+
 	var perUnitStorageThroughput *float64
 
 	deploymentType := parseDeploymentType(lustreInstance.DeploymentType)
@@ -356,6 +363,58 @@ func defaultPerUnitStorageThroughput(deploymentType awsfsx.LustreDeploymentType,
 		// SCRATCH 系列不接受这个参数，调用方不会走到这里。
 		return 0
 	}
+}
+
+// normalizeEnum 与各 parse* 函数的归一化方式一致：转小写，去掉 `_` 和 `-`。
+// 刻意不 TrimSpace：parse* 不去空格，" retain " 在那边会落到默认的 DESTROY，
+// 这里必须同样判为不认识，否则校验放行而解析出另一个值。
+func normalizeEnum(input string) string {
+	cleaned := strings.ToLower(input)
+	cleaned = strings.ReplaceAll(cleaned, "_", "")
+	return strings.ReplaceAll(cleaned, "-", "")
+}
+
+// validateCreationEnums 检查新建文件系统用到的枚举字段。空值表示「用默认值」，
+// 不报错；非空但不在合法取值内就报错。合法取值必须与对应 parse* 的 case 保持一致，
+// TestValidateCreationEnumsMatchesParsers 锁住这一点。
+func validateCreationEnums(inst *LustreInstanceConfig) error {
+	checks := []struct {
+		field   string
+		value   string
+		allowed []string
+	}{
+		{"deploymentType", inst.DeploymentType, []string{"scratch1", "scratch2", "persistent1", "persistent2"}},
+		{"storageType", inst.StorageType, []string{"ssd", "hdd", "intelligenttiering"}},
+		{"dataCompressionType", inst.DataCompressionType, []string{"none", "lz4"}},
+		{"removalPolicy", inst.RemovalPolicy, []string{"destroy", "retain"}},
+		{"fileSystemVersion", inst.FileSystemVersion, []string{"2.10", "2.12", "2.15"}},
+	}
+	for _, c := range checks {
+		if c.value == "" {
+			continue
+		}
+		n := normalizeEnum(c.value)
+		// "destory" 是早先出货配置里的拼写错误（18 个配置文件都带着它），照着复制的
+		// 客户配置里普遍存在。它一直被当作 destroy 处理，所以这里按 destroy 放行并提示，
+		// 不让这些配置升级后突然合成失败。
+		if c.field == "removalPolicy" && n == "destory" {
+			fmt.Printf("Warning: removalPolicy %q is a misspelling of \"destroy\" and is treated as destroy; "+
+				"please correct it in the configuration\n", c.value)
+			continue
+		}
+		ok := false
+		for _, a := range c.allowed {
+			if n == a {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return fmt.Errorf("%s %q is not recognised; valid values: %s",
+				c.field, c.value, strings.Join(c.allowed, ", "))
+		}
+	}
+	return nil
 }
 
 func parseDataCompressionType(input string) awsfsx.LustreDataCompressionType {
