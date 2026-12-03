@@ -5,6 +5,7 @@ package ec2
 
 import (
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/awslabs/InfraForge/core/config"
@@ -417,8 +418,20 @@ func createEc2Instance(stack awscdk.Stack, ec2Instance *Ec2InstanceConfig, vpc a
 				eniPerCard = 1
 			}
 
-			// 计算总ENI数量
-			totalEnis := cardCount * eniPerCard
+			// 计算总ENI数量。多于一个时先按实例类型的真实上限校验（DescribeInstanceTypes），
+			// 写错的 networkCardCount / eniCount 在合成时报错，而不是生成 EC2 拒收的
+			// 模板；两个因子都有上界，相乘也就不会溢出。
+			totalEnis := 1
+			if cardCount > 1 || eniPerCard > 1 {
+				lim, err := aws.DescribeNetworkLimits(ec2Instance.InstanceType)
+				if err != nil {
+					log.Fatalf("EC2 forge %q: %v", ec2Instance.GetID(), err)
+				}
+				totalEnis, err = aws.CheckInterfaceLayout(ec2Instance.InstanceType, cardCount, eniPerCard, lim)
+				if err != nil {
+					log.Fatalf("EC2 forge %q: %v", ec2Instance.GetID(), err)
+				}
+			}
 			networkInterfaces := make([]interface{}, totalEnis)
 
 			eniIndex := 0
