@@ -177,6 +177,28 @@ such values silently fell back to defaults — for `removalPolicy` that default 
 so a misspelt `retain` would delete the data with the stack. The misspelling `destory`,
 which older shipped configs contained, is still accepted as `destroy` with a warning.
 
+### IAM policies
+
+Every policy list in the configuration — `policies` (ec2, ecs, parallelcluster),
+`instanceRolePolicies` / `serviceRolePolicies` / `jobRolePolicies` (batch),
+`taskRolePolicies` (ecs), `executionRolePolicies` (ecs, hyperpod) — is comma-separated, and
+each entry is either:
+
+- an **AWS managed policy name**, e.g. `AmazonSSMManagedInstanceCore` or
+  `service-role/AmazonEC2ContainerServiceforEC2Role`; or
+- a **full policy ARN**, for customer managed policies (least privilege), e.g.
+  `arn:aws:iam::123456789012:policy/fluka-data-bucket-rw`. ARNs of AWS managed policies
+  are accepted too.
+
+```json
+"policies": "AmazonSSMManagedInstanceCore,arn:aws:iam::123456789012:policy/fluka-data-bucket-rw"
+```
+
+The ARN's partition must match the region you deploy to — `arn:aws-cn:` in the China
+regions. A malformed ARN, a partition mismatch or anything that is neither a name nor an
+ARN stops synthesis with an error naming the value; it is not rewritten. Customer managed
+policies must be given as ARNs: a bare name is always taken as an AWS managed policy.
+
 ### SSH key pairs
 
 `ec2`, `eks` and `parallelcluster` instances get their key pair from one of three

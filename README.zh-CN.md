@@ -169,6 +169,25 @@ InfraForge 使用 JSON 配置文件来定义基础设施。主要配置文件是
 的默认是 DESTROY，把 `retain` 拼错就会在删栈时连数据一起删掉。早先出货配置里的拼写错误
 `destory` 仍按 `destroy` 接受，并给出提示。
 
+### IAM 策略
+
+配置里所有的策略列表 —— `policies`（ec2、ecs、parallelcluster）、`instanceRolePolicies` /
+`serviceRolePolicies` / `jobRolePolicies`（batch）、`taskRolePolicies`（ecs）、
+`executionRolePolicies`（ecs、hyperpod）—— 都用逗号分隔，每一项可以是：
+
+- **AWS 托管策略名**，例如 `AmazonSSMManagedInstanceCore`、
+  `service-role/AmazonEC2ContainerServiceforEC2Role`；
+- **完整的策略 ARN**，用于客户托管策略（按最小权限自建），例如
+  `arn:aws:iam::123456789012:policy/fluka-data-bucket-rw`。AWS 托管策略的完整 ARN 也接受。
+
+```json
+"policies": "AmazonSSMManagedInstanceCore,arn:aws:iam::123456789012:policy/fluka-data-bucket-rw"
+```
+
+ARN 的分区必须和部署区域一致，中国区要写 `arn:aws-cn:`。ARN 格式不对、分区不符，或者
+既不是名字也不是 ARN，合成都会报错并指出是哪个值，不会替你改写。客户托管策略必须写 ARN：
+只写名字时一律当作 AWS 托管策略。
+
 ### SSH 密钥对
 
 `ec2`、`eks`、`parallelcluster` 的实例按下面三种写法之一取得密钥对。同一个栈里取到

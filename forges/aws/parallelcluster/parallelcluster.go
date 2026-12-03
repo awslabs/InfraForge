@@ -957,16 +957,11 @@ func buildAdditionalIamPolicies(policies string, enableDcv bool, partition strin
 				continue
 			}
 			
-			// Build full ARN for the policy
-			var policyArn string
-			if strings.HasPrefix(policyName, "arn:") {
-				policyArn = policyName
-			} else if strings.Contains(policyName, "/") {
-				// service-role/PolicyName format
-				policyArn = fmt.Sprintf("arn:%s:iam::aws:policy/%s", partition, policyName)
-			} else {
-				// Simple policy name
-				policyArn = fmt.Sprintf("arn:%s:iam::aws:policy/%s", partition, policyName)
+			// 与其他 forge 共用同一套解析：名字按 AWS 托管策略拼 ARN，完整 ARN 原样使用；
+			// 格式不对或分区与部署区域不符都终止合成（以前原样透传，部署时才失败）。
+			policyArn, err := aws.PolicyArn(policyName, partition)
+			if err != nil {
+				log.Fatalf("ParallelCluster forge: policies: %v", err)
 			}
 			
 			// 避免重复添加
