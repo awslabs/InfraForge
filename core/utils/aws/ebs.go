@@ -19,6 +19,11 @@ type EbsConfig struct {
 	Throughputs  string // 逗号分隔的吞吐量，如 "125,1000,125"
 	Optimized    bool   // 是否启用 EBS 优化
 	RootDevice   string // Root 设备名称
+	// InLaunchTemplate 表示这些块设备会放进 LaunchTemplate（ecs 就是如此）。
+	// LaunchTemplate 的 EBS 映射可以带 gp3 吞吐，所以此时 Throughput 直接写进设备；
+	// 否则（ec2 把块设备挂在 AWS::EC2::Instance 上）吞吐由调用方另走
+	// CreateLaunchTemplateBlockDeviceMappings 补上，这里不写。
+	InLaunchTemplate bool
 }
 
 // CreateEbsBlockDevices 创建多个 EBS 块设备
@@ -51,14 +56,14 @@ func CreateEbsBlockDevices(config *EbsConfig) ([]*awsec2.BlockDevice, error) {
 		iop := getIntValue(iops, i, 3000)
 		throughput := getIntValue(throughputs, i, 125)
 
-		blockDevices[i] = createSingleBlockDevice(volType, size, iop, throughput, deviceNames[i])
+		blockDevices[i] = createSingleBlockDevice(volType, size, iop, throughput, deviceNames[i], config.InLaunchTemplate)
 	}
 
 	return blockDevices, nil
 }
 
 // createSingleBlockDevice 创建单个块设备
-func createSingleBlockDevice(volumeType string, size, iops, throughput int, deviceName string) *awsec2.BlockDevice {
+func createSingleBlockDevice(volumeType string, size, iops, throughput int, deviceName string, inLaunchTemplate bool) *awsec2.BlockDevice {
 	ebsVolumeType := parseEbsVolumeType(volumeType)
 
 	// GP3 以外的类型不支持 Throughput
@@ -76,6 +81,12 @@ func createSingleBlockDevice(volumeType string, size, iops, throughput int, devi
 	ebsOptions := &awsec2.EbsDeviceOptions{
 		VolumeType: ebsVolumeType,
 		Iops:       jsii.Number(iops),
+	}
+	// 125 MiB/s 是 gp3 的默认吞吐，写不写结果相同，不写可让模板与此前一致。
+	// 其余取值（含不合法的值）原样交给 CloudFormation，由它校验并报错，
+	// 不在这里悄悄丢掉。
+	if inLaunchTemplate && throughput != 0 && throughput != 125 {
+		ebsOptions.Throughput = jsii.Number(throughput)
 	}
 
 	return &awsec2.BlockDevice{

@@ -160,6 +160,8 @@ func (e *EcsForge) Create(ctx *interfaces.ForgeContext) interface{} {
 		Throughputs:   fmt.Sprintf("%d", ecsInstance.EbsThroughput),
 		Optimized:     types.GetBoolValue(ecsInstance.EbsOptimized, false),
 		RootDevice:    deviceName,
+		// 块设备放进下面的 LaunchTemplate，gp3 吞吐要随设备写入，否则 ebsThroughput 不生效
+		InLaunchTemplate: true,
 	}
 
 	// 调用函数
