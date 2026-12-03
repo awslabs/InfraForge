@@ -177,6 +177,33 @@ such values silently fell back to defaults — for `removalPolicy` that default 
 so a misspelt `retain` would delete the data with the stack. The misspelling `destory`,
 which older shipped configs contained, is still accepted as `destroy` with a warning.
 
+### SSH key pairs
+
+`ec2`, `eks` and `parallelcluster` instances get their key pair from one of three
+settings. Instances in the same stack that resolve to the same key share it.
+
+| Setting | Key pair | Owned by |
+|---|---|---|
+| `existingKeyName` | the existing key pair of that name, used as is | you — the stack never creates or deletes it |
+| `keyName` | `<keyName>-<os>-<region>`, created by the stack | the stack; only one stack per account and region can use a given name |
+| neither (ec2) | `<stack name>-<os>-<region>`, created by the stack | the stack |
+
+With neither set, `eks` keeps its previous name `-<os>-<region>` and `parallelcluster`
+defaults `keyName` to `pcluster`. `keyName` and `existingKeyName` are one choice: an
+instance that sets either of them replaces the choice made in `defaults` as a whole. So
+`defaults` can reuse one key with `existingKeyName` while a single instance sets its own
+`keyName` and gets a stack-created key. Set at the same level, `existingKeyName` wins. For keys created by the stack the
+private key is stored in SSM Parameter Store and is deleted with the stack. Reusing a key
+is decided by the configuration, never by looking the name up in AWS: a stack that did
+the latter would find its own key on the second deployment, drop it from the template
+and have CloudFormation delete it.
+
+Upgrading note: previously an `ec2` instance without `keyName` got a
+key pair whose logical ID changed between syntheses, so updating such a stack could fail
+with "AWS::EC2::KeyPair … already exists". The logical ID is now stable. A stack deployed
+that way changes the logical ID once more on its first update after upgrading and hits
+the same error that one time; the key name itself is unchanged.
+
 ### ParallelCluster: availability zone of the compute queues
 
 `azIndex` places the head node; `computeAzIndex` (CPU queue groups) and

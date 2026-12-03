@@ -30,6 +30,9 @@ type ParallelClusterInstanceConfig struct {
 	config.BaseInstanceConfig
 	// Required parameters
 	KeyName            string `json:"keyName"`
+	// ExistingKeyName 引用账号里已有的 key pair（名称原样使用），栈不创建也不删除它；
+	// 优先于 keyName。规则见 aws.ResolveKeyPair。
+	ExistingKeyName string `json:"existingKeyName,omitempty"`
 
 	// Optional parameters with defaults
 	ClusterName        string `json:"clusterName"`
@@ -157,8 +160,13 @@ func (f *ParallelClusterForge) Create(ctx *interfaces.ForgeContext) interface{} 
 		pcInstance.KeyName = "pcluster"
 	}
 
-	// Get or create key pair
-	aws.CreateOrGetKeyPair(ctx.Stack, pcInstance.KeyName, "Linux")
+	// 头节点 SSH 用的 key：existingKeyName 引用已有 key（不创建），否则由栈创建
+	// <keyName>-linux-<region>（与原来一致）。
+	sshKeyName := pcInstance.ExistingKeyName
+	if sshKeyName == "" {
+		aws.CreateOrGetKeyPair(ctx.Stack, pcInstance.KeyName, "Linux")
+		sshKeyName = fmt.Sprintf("%s-linux-%s", pcInstance.KeyName, partition.DefaultRegion)
+	}
 	//keyPair := aws.CreateOrGetKeyPair(ctx.Stack, pcInstance.KeyName, "Linux")
 
 	// 获取当前区域的所有可用区
@@ -286,7 +294,7 @@ func (f *ParallelClusterForge) Create(ctx *interfaces.ForgeContext) interface{} 
 				"SecurityGroups": []string{*ctx.SecurityGroups.Default.SecurityGroupId()}, // 使用传入的安全组
 			},
 			"Ssh": map[string]interface{}{
-				"KeyName": fmt.Sprintf("%s-linux-%s", pcInstance.KeyName, partition.DefaultRegion),
+				"KeyName": sshKeyName,
 			},
 			"Iam": map[string]interface{}{
 				"AdditionalIamPolicies": buildAdditionalIamPolicies(pcInstance.Policies, types.GetBoolValue(pcInstance.EnableDcv, false), partition.DefaultPartition),
@@ -524,9 +532,9 @@ func (f *ParallelClusterForge) MergeConfigs(defaults config.InstanceConfig, inst
 		}
 	}
 
-	if parallelClusterInstance.KeyName != "" {
-		merged.KeyName = parallelClusterInstance.KeyName
-	}
+	// keyName / existingKeyName 作为一个整体：实例写了任一个就整体替换 defaults 的选择
+	merged.KeyName, merged.ExistingKeyName = aws.MergeKeyChoice(merged.KeyName, merged.ExistingKeyName,
+		parallelClusterInstance.KeyName, parallelClusterInstance.ExistingKeyName)
 
 	if parallelClusterInstance.Version != "" {
 		merged.Version = parallelClusterInstance.Version

@@ -148,3 +148,23 @@ func TestEc2Forge_Create(t *testing.T) {
 	// Skip this test for now
 	t.Skip("Skipping test for Ec2Forge.Create - implement when ready")
 }
+
+// existingKeyName 必须在 MergeConfigs 里搬运：漏搬就等于配置写了也不生效、不报错。
+func TestMergeConfigs_ExistingKeyName(t *testing.T) {
+	forge := &Ec2Forge{}
+	merged := forge.MergeConfigs(&Ec2InstanceConfig{}, &Ec2InstanceConfig{ExistingKeyName: "my-key"}).(*Ec2InstanceConfig)
+	if merged.ExistingKeyName != "my-key" {
+		t.Errorf("instance existingKeyName not carried over: got %q", merged.ExistingKeyName)
+	}
+	merged = forge.MergeConfigs(&Ec2InstanceConfig{ExistingKeyName: "from-defaults"}, &Ec2InstanceConfig{}).(*Ec2InstanceConfig)
+	if merged.ExistingKeyName != "from-defaults" {
+		t.Errorf("defaults existingKeyName lost: got %q", merged.ExistingKeyName)
+	}
+}
+
+func TestMergeConfigs_InstanceKeyNameOptsOutOfReuse(t *testing.T) {
+	merged := (&Ec2Forge{}).MergeConfigs(&Ec2InstanceConfig{ExistingKeyName: "shared"}, &Ec2InstanceConfig{KeyName: "mine"}).(*Ec2InstanceConfig)
+	if merged.KeyName != "mine" || merged.ExistingKeyName != "" {
+		t.Errorf("got (keyName=%q, existingKeyName=%q), want (mine, \"\") — the defaults' existingKeyName must not override the instance's keyName", merged.KeyName, merged.ExistingKeyName)
+	}
+}

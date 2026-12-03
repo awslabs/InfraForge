@@ -159,3 +159,19 @@ func TestMergeConfigsCarriesSpotMaxSize(t *testing.T) {
 			merged.SpotMaxSize, merged.GpuSpotMaxSize)
 	}
 }
+
+// existingKeyName 必须在 MergeConfigs 里搬运。
+func TestMergeConfigsCarriesExistingKeyName(t *testing.T) {
+	f := &ParallelClusterForge{}
+	merged := f.MergeConfigs(&ParallelClusterInstanceConfig{}, &ParallelClusterInstanceConfig{ExistingKeyName: "my-key"}).(*ParallelClusterInstanceConfig)
+	if merged.ExistingKeyName != "my-key" {
+		t.Errorf("existingKeyName not carried over: got %q", merged.ExistingKeyName)
+	}
+}
+
+func TestMergeConfigsInstanceKeyNameOptsOutOfReuse(t *testing.T) {
+	merged := (&ParallelClusterForge{}).MergeConfigs(&ParallelClusterInstanceConfig{ExistingKeyName: "shared"}, &ParallelClusterInstanceConfig{KeyName: "mine"}).(*ParallelClusterInstanceConfig)
+	if merged.KeyName != "mine" || merged.ExistingKeyName != "" {
+		t.Errorf("got (keyName=%q, existingKeyName=%q), want (mine, \"\")", merged.KeyName, merged.ExistingKeyName)
+	}
+}

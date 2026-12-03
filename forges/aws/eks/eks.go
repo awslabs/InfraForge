@@ -35,6 +35,9 @@ type EksInstanceConfig struct {
 	OsType			 string `json:"osType"`
 	WindowsType		 string `json:"windowsType"`
 	KeyName                  string `json:"keyName,omitempty"`
+	// ExistingKeyName 引用账号里已有的 key pair（名称原样使用），栈不创建也不删除它；
+	// 优先于 keyName。规则见 aws.ResolveKeyPair。
+	ExistingKeyName         string `json:"existingKeyName,omitempty"`
 	GpuType			 string `json:"gpuType"`
 	OsArch			 string `json:"osArch"`
 	MinSize			 int	`json:"minSize,omitempty"`
@@ -268,9 +271,16 @@ func (e *EksForge) Create(ctx *interfaces.ForgeContext) interface{} {
 	})
 
 
-	// 简化：直接使用 KeyName，如果为空则使用默认值
-	// 使用 CreateOrGetKeyPair 函数获取或创建密钥对
-	keyPair := aws.CreateOrGetKeyPair(ctx.Stack, eksInstance.KeyName, eksInstance.OsType)
+	// existingKeyName：引用已有 key，不创建。否则沿用原来的 CreateOrGetKeyPair ——
+	// 不改走 ResolveKeyPair 的「栈名默认」，因为 eks 在 keyName 为空时一直生成的是
+	// 字面名 "-<os>-<region>"（逻辑 ID 本就稳定），改成栈名会变更已有集群的 key 名、
+	// 触发节点替换。
+	var keyPair awsec2.IKeyPair
+	if eksInstance.ExistingKeyName != "" {
+		keyPair = aws.ResolveKeyPair(ctx.Stack, "", eksInstance.ExistingKeyName, eksInstance.OsType)
+	} else {
+		keyPair = aws.CreateOrGetKeyPair(ctx.Stack, eksInstance.KeyName, eksInstance.OsType)
+	}
 
 	// 假设 eksInstance.InstanceTypes 是一个逗号分隔的字符串，如 "m5.large,m5.xlarge,r5.large"
 	instanceTypesStr := eksInstance.InstanceTypes
@@ -807,7 +817,10 @@ func (e *EksForge) MergeConfigs(defaults config.InstanceConfig, instance config.
 	}
 
 	// Merge EKS 自己的字段
-	// 移除 SharedKeyName 的合并逻辑
+	// keyName 以前没有搬运：写在实例上的 keyName 被静默忽略，只有 defaults 里的生效。
+	// keyName / existingKeyName 作为一个整体：实例写了任一个就整体替换 defaults 的选择
+	merged.KeyName, merged.ExistingKeyName = aws.MergeKeyChoice(merged.KeyName, merged.ExistingKeyName,
+		eksInstance.KeyName, eksInstance.ExistingKeyName)
 	if eksInstance.EksVersion != "" {
 		merged.EksVersion = eksInstance.EksVersion
 	}

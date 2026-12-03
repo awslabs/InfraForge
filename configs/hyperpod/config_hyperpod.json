@@ -59,6 +59,7 @@
                 "osType": "bottlerocket",
                 "windowsType": "core_2022",
                 "keyName": "aws-infra-forge",
+                "existingKeyName": "",
                 "gpuType": "standard",
                 "osArch": "x86_64",
                 "minSize": 2,

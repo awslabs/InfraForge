@@ -163,12 +163,12 @@ func (fm *ForgeManager) processForge(typ string, rawDefaults json.RawMessage, in
 // createSharedResourcesForInstance 为单个实例创建所需的共享资源
 func (fm *ForgeManager) createSharedResourcesForInstance(instance config.InstanceConfig) {
 	switch inst := instance.(type) {
+	// KeyPair 的预创建必须与各 forge 自己取 key 的规则完全一致（缓存命中同一个对象）。
+	// 原先这里在 keyName 为空时一律传 *awscdk.Aws_STACK_NAME()：那是随合成过程变化的
+	// token 占位串，不仅让 ec2 的 KeyPair 逻辑 ID 漂移，还给 eks / parallelcluster 额外
+	// 建了一把没人引用、逻辑 ID 同样漂移的 <栈名>-linux-<region>。
 	case *ec2.Ec2InstanceConfig:
-		keyName := inst.KeyName
-		if keyName == "" {
-			keyName = *awscdk.Aws_STACK_NAME()
-		}
-		aws.CreateOrGetKeyPair(fm.stack, keyName, inst.OsType)
+		aws.ResolveKeyPair(fm.stack, inst.KeyName, inst.ExistingKeyName, inst.OsType)
 		
 		if inst.PlacementGroup != "" {
 			aws.CreateOrGetPlacementGroup(fm.stack, inst.PlacementGroup, inst.PlacementGroupStrategy)
@@ -178,18 +178,22 @@ func (fm *ForgeManager) createSharedResourcesForInstance(instance config.Instanc
 		}
 		
 	case *eks.EksInstanceConfig:
-		keyName := inst.KeyName
-		if keyName == "" {
-			keyName = *awscdk.Aws_STACK_NAME()
+		// 与 forges/aws/eks/eks.go 一致
+		if inst.ExistingKeyName != "" {
+			aws.ResolveKeyPair(fm.stack, "", inst.ExistingKeyName, inst.OsType)
+		} else {
+			aws.CreateOrGetKeyPair(fm.stack, inst.KeyName, inst.OsType)
 		}
-		aws.CreateOrGetKeyPair(fm.stack, keyName, inst.OsType)
-		
+
 	case *parallelcluster.ParallelClusterInstanceConfig:
-		keyName := inst.KeyName
-		if keyName == "" {
-			keyName = *awscdk.Aws_STACK_NAME()
+		// 与 forges/aws/parallelcluster/parallelcluster.go 一致（默认 keyName "pcluster"）
+		if inst.ExistingKeyName == "" {
+			keyName := inst.KeyName
+			if keyName == "" {
+				keyName = "pcluster"
+			}
+			aws.CreateOrGetKeyPair(fm.stack, keyName, "Linux")
 		}
-		aws.CreateOrGetKeyPair(fm.stack, keyName, "Linux")
 	}
 }
 

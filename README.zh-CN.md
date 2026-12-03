@@ -169,6 +169,28 @@ InfraForge 使用 JSON 配置文件来定义基础设施。主要配置文件是
 的默认是 DESTROY，把 `retain` 拼错就会在删栈时连数据一起删掉。早先出货配置里的拼写错误
 `destory` 仍按 `destroy` 接受，并给出提示。
 
+### SSH 密钥对
+
+`ec2`、`eks`、`parallelcluster` 的实例按下面三种写法之一取得密钥对。同一个栈里取到
+同一把 key 的实例共用它。
+
+| 写法 | 密钥对 | 归属 |
+|---|---|---|
+| `existingKeyName` | 账号里已有的同名密钥对，名称原样使用 | 你自己 —— 栈不会创建，也不会删除它 |
+| `keyName` | `<keyName>-<os>-<region>`，由栈创建 | 栈；同一账号、同一区域只能有一个栈用这个名字 |
+| 都不写（ec2） | `<栈名>-<os>-<region>`，由栈创建 | 栈 |
+
+都不写时，`eks` 保持原来的名称 `-<os>-<region>`，`parallelcluster` 默认 `keyName` 为 `pcluster`。
+`keyName` 与 `existingKeyName` 是一个整体的选择：实例只要写了其中任一个，就整体替换
+`defaults` 里的选择。所以 `defaults` 可以用 `existingKeyName` 统一复用一把 key，个别实例写
+自己的 `keyName` 就改用栈创建的 key。同一层两个都写时，`existingKeyName` 优先。由栈创建的 key，私钥存放在 SSM Parameter Store，随栈
+一起删除。是否复用由配置决定，而不是去 AWS 查这个名字在不在：那样的话，栈第二次部署时会
+查到自己第一次建的 key，把它从模板里去掉，CloudFormation 随即删除这把 key。
+
+升级提示：以前 `ec2` 实例不写 `keyName` 时，密钥对的逻辑 ID 每次合成都可能不同，更新这类
+栈会报 "AWS::EC2::KeyPair … already exists"。现在逻辑 ID 已经固定。按旧版部署的这类栈，
+升级后的第一次更新还会再变一次逻辑 ID、再撞一次这个错误；key 的名称本身不变。
+
 ### ParallelCluster：计算队列所在的可用区
 
 `azIndex` 决定头节点的 AZ；`computeAzIndex`（CPU 队列组）与 `gpuComputeAzIndex`（GPU

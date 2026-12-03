@@ -29,6 +29,9 @@ type Ec2InstanceConfig struct {
 	Debug                    *bool  `json:"debug,omitempty"`
 	// 简化：移除所有 shared 冗余字段，只保留实例字段
 	KeyName                  string `json:"keyName,omitempty"`
+	// ExistingKeyName 引用账号里已有的 key pair（名称原样使用），栈不创建也不删除它；
+	// 优先于 keyName。规则见 aws.ResolveKeyPair。
+	ExistingKeyName        string `json:"existingKeyName,omitempty"`
 	Policies                 string `json:"policies,omitempty"`
 	PlacementGroup           string `json:"placementGroup,omitempty"`
 	PlacementGroupStrategy   string `json:"placementGroupStrategy,omitempty"`
@@ -250,12 +253,10 @@ func createEc2Instance(stack awscdk.Stack, ec2Instance *Ec2InstanceConfig, vpc a
 
 	var iKeyPair awsec2.IKeyPair
 
-	// 确保使用与预创建时相同的 KeyName 逻辑
-	keyName := ec2Instance.KeyName
-	if keyName == "" {
-		keyName = *awscdk.Aws_STACK_NAME()
-	}
-	iKeyPair = aws.CreateOrGetKeyPair(stack, keyName, ec2Instance.OsType)
+	// keyName 为空时由 ResolveKeyPair 用栈名作为名称、用固定字符串计算逻辑 ID。
+	// 原先这里直接把 *awscdk.Aws_STACK_NAME() 当 keyName 传入，那是一个随合成过程
+	// 变化的 token 占位串，导致 KeyPair 逻辑 ID 每次合成都可能不同、更新时同名撞车。
+	iKeyPair = aws.ResolveKeyPair(stack, ec2Instance.KeyName, ec2Instance.ExistingKeyName, ec2Instance.OsType)
 	ebsConfig := &aws.EbsConfig{
 		VolumeTypes:   ec2Instance.EbsVolumeType,
 		Iops:          ec2Instance.EbsIops,
@@ -646,9 +647,9 @@ func (e *Ec2Forge) MergeConfigs(defaults config.InstanceConfig, instance config.
 	if ec2Instance.InstanceType != "" {
 		merged.InstanceType = ec2Instance.InstanceType
 	}
-	if ec2Instance.KeyName != "" {
-		merged.KeyName = ec2Instance.KeyName
-	}
+	// keyName / existingKeyName 作为一个整体：实例写了任一个就整体替换 defaults 的选择
+	merged.KeyName, merged.ExistingKeyName = aws.MergeKeyChoice(merged.KeyName, merged.ExistingKeyName,
+		ec2Instance.KeyName, ec2Instance.ExistingKeyName)
 	if ec2Instance.OsImage != "" {
 		merged.OsImage = ec2Instance.OsImage
 	}
@@ -676,9 +677,9 @@ func (e *Ec2Forge) MergeConfigs(defaults config.InstanceConfig, instance config.
 	if ec2Instance.InstanceType != "" {
 		merged.InstanceType = ec2Instance.InstanceType
 	}
-	if ec2Instance.KeyName != "" {
-		merged.KeyName = ec2Instance.KeyName
-	}
+	// keyName / existingKeyName 作为一个整体：实例写了任一个就整体替换 defaults 的选择
+	merged.KeyName, merged.ExistingKeyName = aws.MergeKeyChoice(merged.KeyName, merged.ExistingKeyName,
+		ec2Instance.KeyName, ec2Instance.ExistingKeyName)
 	if ec2Instance.OsImage != "" {
 		merged.OsImage = ec2Instance.OsImage
 	}

@@ -62,6 +62,7 @@
                 "instanceType": "c7g.xlarge",
                 "instanceCount": 1,
                 "keyName": "aws-infra-forge",
+                "existingKeyName": "",
                 "detailedMonitoring": false,
                 "ebsVolumeType": "gp3",
                 "ebsSize": "30",
