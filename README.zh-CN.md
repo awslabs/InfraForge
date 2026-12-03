@@ -169,6 +169,15 @@ InfraForge 使用 JSON 配置文件来定义基础设施。主要配置文件是
 的默认是 DESTROY，把 `retain` 拼错就会在删栈时连数据一起删掉。早先出货配置里的拼写错误
 `destory` 仍按 `destroy` 接受，并给出提示。
 
+### 工作目录
+
+请在 `cmd/infraforge` 目录下运行 `infraforge`（以及 `bootstrap.sh` / `deploy.sh` /
+`destroy.sh`）。除了 `config.json`，有些 forge 还会按相对路径读取同目录下的文件：`ec2`、`batch`、
+`ecs` 读 `userdata.sh`（Windows 实例读 `userdata.ps1`）；`hyperpod` 在 `useDefaultLifecycle: true` 时会把
+`on_create.sh` 上传为集群的 lifecycle 脚本。这些文件都随发布包放在 `cmd/infraforge/`
+下。HyperPod 要么在这个目录下运行，要么把 `useDefaultLifecycle` 设为 `false`，再用
+`onCreateScript` / `sourceS3Uri` 指向你放在 S3 上的脚本。
+
 ### IAM 策略
 
 配置里所有的策略列表 —— `policies`（ec2、ecs、parallelcluster）、`instanceRolePolicies` /

@@ -177,6 +177,17 @@ such values silently fell back to defaults — for `removalPolicy` that default 
 so a misspelt `retain` would delete the data with the stack. The misspelling `destory`,
 which older shipped configs contained, is still accepted as `destroy` with a warning.
 
+### Working directory
+
+Run `infraforge` (and `bootstrap.sh` / `deploy.sh` / `destroy.sh`) from
+`cmd/infraforge`. Besides `config.json`, some forges read files next to it by relative
+path: `ec2`, `batch` and `ecs` read `userdata.sh` (`userdata.ps1` for Windows
+instances), and `hyperpod` with
+`useDefaultLifecycle: true` uploads `on_create.sh` as the cluster lifecycle script. All of
+them ship in `cmd/infraforge/`. For HyperPod, either run from there or set
+`useDefaultLifecycle: false` and point `onCreateScript` / `sourceS3Uri` at a script you
+host in S3.
+
 ### IAM policies
 
 Every policy list in the configuration — `policies` (ec2, ecs, parallelcluster),

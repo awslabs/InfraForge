@@ -5,6 +5,8 @@ package hyperpod
 
 import (
 	"fmt"
+	"log"
+	"os"
 
 	"github.com/awslabs/InfraForge/core/config"
 	"github.com/awslabs/InfraForge/core/dependency"
@@ -109,7 +111,16 @@ func (h *HyperPodForge) createHyperPodCluster(hyperPodInstance *HyperPodInstance
 		// 创建 S3 桶（CDK 自动生成唯一名称）
 		bucket := awss3.NewBucket(ctx.Stack, jsii.String(fmt.Sprintf("%s-lifecycle", hyperPodInstance.GetID())), nil)
 		
-		// 从本地文件上传脚本到 S3
+		// 从本地文件上传脚本到 S3。路径相对于运行 infraforge 的目录（与 userdata.sh
+		// 相同，脚本随发布包放在 cmd/infraforge/ 下）。缺文件时给出可操作的提示，
+		// 而不是 CreateS3ObjectFromFile 里那句不带上下文的 panic。
+		if _, err := os.Stat("on_create.sh"); err != nil {
+			wd, _ := os.Getwd()
+			log.Fatalf("HyperPod forge %q: useDefaultLifecycle needs on_create.sh in the directory infraforge "+
+				"runs from (%s): %v. Run from cmd/infraforge, where the script ships, or set "+
+				"useDefaultLifecycle to false and give onCreateScript and sourceS3Uri.",
+				hyperPodInstance.GetID(), wd, err)
+		}
 		aws.CreateS3ObjectFromFile(ctx.Stack, fmt.Sprintf("%s-upload-lifecycle", hyperPodInstance.GetID()), 
 			*bucket.BucketName(), "on_create.sh", "on_create.sh")
 		

@@ -3,7 +3,8 @@ global:
   dualStack: true
   description: 'Flexible AWS EC2 Deployment Framework: Supports provisioning instances through standard OS name/version combinations or custom AMIs via the osImage parameter. Supported osName values include amazon, ubuntu, debian, redhat, suse, rokcy, windows. Enables batch deployments with configurable instance counts and advanced placement strategies through PlacementGroup and PlacementGroupStrategy parameters. For batch deployments, the StoreInstanceInfo option preserves EC2 instance metadata in Parameter Store, making it accessible within UserData scripts. Supports advanced networking features including EFA (Elastic Fabric Adapter) and ENA-SRD (Elastic Network Adapter with Scalable Reliable Datagram) for high-performance computing and low-latency applications.'
 enabledForges:
-  - al2023
+  - dockeramd64
+  - dockerarm64
 forges:
   vpc:
     defaults:

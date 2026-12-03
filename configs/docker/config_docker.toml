@@ -1,4 +1,4 @@
-enabledForges = ["al2023"]
+enabledForges = ["dockeramd64", "dockerarm64"]
 
 [global]
 stackName = "aws-infra-forge"
